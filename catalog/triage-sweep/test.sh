@@ -61,6 +61,7 @@ def run(name, payload, stdout="", *, failure=False, gh_exit=0):
 labels = ("needs-triage", "needs-info", "ready-for-agent", "ready-for-human", "wontfix")
 mixed = response(issue(11), issue(12, parent={"number": 13}), issue(13, children=1),
                  *(issue(20 + i, labels=[label]) for i, label in enumerate(labels)),
+                 issue(25, labels=["Ready-for-Agent"]),
                  issue(30, labels=["documentation"]))
 first = issue(11)
 last = issue(12)
@@ -73,9 +74,14 @@ cases = [
     run("mixed page excludes plan graph and every triage label", mixed, "#11\n#30\n"),
     run("complete page of 50 keeps the last eligible issue", response(*fifty), "#50\n"),
     run("issue page with a continuation fails", response(*fifty, more=True, total=51), failure=True),
+    run("oversized complete issue page fails", response(*fifty, issue(51)), failure=True),
+    run("non-boolean page marker fails", response(first, more=0), failure=True),
+    run("duplicate issue nodes fail", response(first, first), failure=True),
     run("count mismatch fails even without a continuation", response(first, total=2), failure=True),
     run("missing parent after an eligible issue fails atomically", response(first, missing_parent), failure=True),
     run("incomplete labels after an eligible issue fail atomically", response(first, short_labels), failure=True),
+    run("invalid sub-issue count fails", response(first, issue(12, children=False)), failure=True),
+    run("invalid labels fail", response(first, issue(12, labels=[None])), failure=True),
     run("GraphQL errors with partial data fail", partial, failure=True),
     run("malformed response fails", "{", failure=True),
     run("missing repository fails", {"data": {"repository": None}}, failure=True),
