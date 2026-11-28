@@ -232,7 +232,7 @@ print("OpenWiz is open source software for running fleets of coding agents: http
             out_dir = Path(tmp) / "out"
             card_file = Path(tmp) / "card.txt"
             mode_file = Path(tmp) / "mode.txt"
-            good_text = self.cited_correct["answer"]
+            good_text = self.cited_correct["answer"] + " " + self.cited_correct["citations"][0]
             bad_text = self.cited_confused["answer"]
 
             fake_cli = write_fake_cli(
