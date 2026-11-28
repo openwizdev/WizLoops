@@ -111,9 +111,12 @@ class DocsTruth(unittest.TestCase):
     def save(self, data):
         self.fixture.write_text(json.dumps(data))
 
+    def run_check(self):
+        return subprocess.run(['sh', str(HERE / 'check.sh')], cwd=self.work, env=self.env,
+                              text=True, capture_output=True, timeout=15)
+
     def check(self, code=0):
-        run = subprocess.run(['sh', str(HERE / 'check.sh')], cwd=self.work, env=self.env,
-                             text=True, capture_output=True, timeout=15)
+        run = self.run_check()
         self.assertEqual(run.returncode, code, run.stderr)
         self.assertEqual(run.stdout, '')
         self.assertFalse((self.work / 'marker').exists())
@@ -146,6 +149,21 @@ class DocsTruth(unittest.TestCase):
         state['sources'][OTHER]['fail_read'] = 'tarball/' + '1' * 40
         self.save(state)
         self.assertEqual(self.check(code=2)['writes'], [])
+
+    def test_missing_docs_selectors_prevent_creating_or_closing_issues(self):
+        initial_writes = self.check()['writes']
+        initial_state = self.load()
+        for selector, missing_file in [('README.md', 'README.md'), ('docs/', 'docs/start.md')]:
+            with self.subTest(selector=selector):
+                state = json.loads(json.dumps(initial_state))
+                del state['sources'][REPO]['files'][missing_file]
+                state['sources'][OTHER]['files']['README.md'] = 'Run `widget missing`.\n'
+                self.save(state)
+                run = self.run_check()
+                self.assertEqual(len(self.load()['writes']), len(initial_writes),
+                                 'a missing docs selector must prevent all issue writes')
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertIn('a configured docs source is missing on main', run.stderr)
 
     def test_the_rendered_loop_runs_from_an_empty_folder(self):
         rendered = self.work / 'rendered.sh'
