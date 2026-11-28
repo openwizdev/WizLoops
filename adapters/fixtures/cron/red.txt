@@ -1,0 +1,5 @@
+test_runner_contract (__main__.CronFixtures.test_runner_contract) ... FAIL
+FAIL: test_runner_contract (__main__.CronFixtures.test_runner_contract)
+AssertionError: False is not true : adapters/cron.v1.md: not found, so the cron fixtures have no rules
+FAILED (failures=1)
+validate: adapters/fixtures/cron/: the cron runner rules check failed
