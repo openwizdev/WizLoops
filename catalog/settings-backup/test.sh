@@ -41,7 +41,7 @@ expect_check() {
     expected_status=$2
     expected_output=$3
     remote_refs > "$sandbox/remote-before"
-    git for-each-ref > "$sandbox/local-before"
+    git for-each-ref 2>/dev/null > "$sandbox/local-before"
     git symbolic-ref HEAD > "$sandbox/head-before"
     git ls-files --stage > "$sandbox/index-before"
     printf 'existing fetch record\n' > .git/FETCH_HEAD
@@ -53,7 +53,7 @@ expect_check() {
     test "$status" -eq "$expected_status" || fail "$label: unexpected exit status"
 
     remote_refs > "$sandbox/remote-after"
-    git for-each-ref > "$sandbox/local-after"
+    git for-each-ref 2>/dev/null > "$sandbox/local-after"
     git symbolic-ref HEAD > "$sandbox/head-after"
     git ls-files --stage > "$sandbox/index-after"
     for state in remote local head index; do
@@ -98,3 +98,9 @@ cmp -s "$sandbox/expected" "$sandbox/stderr" || fail 'unreadable remote: unexpec
 
 git branch -D openwiz/settings >/dev/null
 expect_check 'local branch uncreated' 0 ''
+
+mkdir -p .git/refs/heads/openwiz
+printf 'malformed ref\n' > .git/refs/heads/openwiz/settings
+expect_check 'unreadable local backup ref' 2 ''
+printf 'settings backup check: cannot read the local backup branch\n' > "$sandbox/expected"
+cmp -s "$sandbox/expected" "$sandbox/stderr" || fail 'unreadable local backup ref: unexpected stderr'
