@@ -34,10 +34,10 @@ def values(text, low, high):
         elif "-" in base:
             start, end = map(int, base.split("-"))
         else:
-            start = end = int(base)
-            if slash:
-                raise ValueError("ambiguous single-number step")
-        numbers.update(range(start, end + 1, int(step) if slash else 1))
+            start = int(base)
+            end = high if slash else start
+        stride = (int(step) if len(step) <= 2 else high + 1) if slash else 1
+        numbers.update(range(start, end + 1, stride))
     return sorted(numbers)
 
 
@@ -66,10 +66,10 @@ def instant(value):
 def calendar_entries(trigger, kind, now, deadline):
     if kind == "cron":
         return recurring(trigger["cron"], trigger["timezone"])
-    if deadline is not None:
-        at = instant(deadline)
-    elif kind == "at":
+    if kind == "at":
         at = instant(trigger["at"])
+    elif deadline is not None:
+        at = instant(deadline)
     else:
         delay = trigger["in"]
         seconds = int(delay[:-1]) * {"m": 60, "h": 3600, "d": 86400}[delay[-1]]
@@ -103,18 +103,18 @@ def plan(rules, loop, case, project, now):
     name = case.get("name", loop["name"])
     parts = dict(id=loop["id"], name=name, project=project, starter=starter)
     if runner == "cron":
+        if not case.get("cron_exact", True):
+            raise Refusal("cron-expression", "trigger.cron")
         if "%" in project:
             raise Refusal("cron-text", "project")
         if "%" in name:
             raise Refusal("cron-text", "name")
         fields = trigger["cron"].split()
-        try:
-            for i, limits in enumerate(BOUNDS):
-                expanded = values(fields[i], *limits)
-                if i in (2, 4) and fields[2] != "*" and fields[4] != "*" and "*" in fields[i]:
-                    fields[i] = ",".join(map(str, expanded))
-        except ValueError as error:
-            raise Refusal("cron-expression", "trigger.cron") from error
+        restricted_days = fields[2] != "*" and fields[4] != "*"
+        for i, field in enumerate(fields):
+            native_step = not re.search(r"(?:^|,)\d+/|/\d{3}", field)
+            if not native_step or (restricted_days and i in (2, 4) and "*" in field):
+                fields[i] = ",".join(map(str, values(field, *BOUNDS[i])))
         line = block(rules, "Crontab job").format(**{**parts, "project": shlex.quote(project)}, cron=" ".join(fields))
         prior = case.get("effective_zone", "UTC")
         zone = trigger["timezone"]
@@ -144,8 +144,8 @@ def update_crontab(read, write, job):
         raise Refusal("cron-read", "scheduler") from error
     marker = job.rpartition(" [wizloop:")[2].encode()
     lines = before.splitlines(keepends=True)
-    jobs = [i for i, line in enumerate(lines)
-            if line.lstrip()[:1].isdigit() and line.rstrip(b"\n").endswith(b" [wizloop:" + marker)]
+    jobs = [i for i, line in enumerate(lines) if re.match(rb"^[ \t]*[0-9*]", line)
+            and line.rstrip(b"\n").endswith(b" [wizloop:" + marker)]
     if len(jobs) > 1:
         raise Refusal("cron-marker", "id")
     job = job.encode() + b"\n"
