@@ -116,6 +116,11 @@ def snapshot(github, repo, selectors, help_paths):
                 if not entry.isfile():
                     raise Refused('a docs or help input is not a file in ' + repo)
                 text[path] = archive.extractfile(entry).read().decode('utf-8')
+    for selector in selectors:
+        present = (any(path.startswith(selector) for path in paths)
+                   if selector.endswith('/') else selector in text)
+        if not present:
+            raise Refused('a configured docs source is missing on main in ' + repo)
     if not text.keys() >= help_paths:
         raise Refused('a help catalogue is missing on main in ' + repo)
     return sha, paths, text
