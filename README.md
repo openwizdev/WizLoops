@@ -5,6 +5,8 @@
 
 # WizLoops
 
+Part of [OpenWiz](https://openwiz.dev), the open source agent factory.
+
 **Loops as files: what wakes an [OpenWiz](https://github.com/openwizdev/OpenWiz) factory, and when.** One Markdown file per loop, changed by pull request, so you can review, copy and diff them. OpenWiz reads the files and sets the loops up on your host.
 
 **Status:** [OpenWiz 0.1.0](https://github.com/openwizdev/OpenWiz/releases/tag/v0.1.0) is released, and its `openwiz loop` commands read these files. The format and five starter loops are here, and CI checks them against that release. Cloudroom is the only host so far; more are coming.
@@ -47,6 +49,8 @@ Ask for a review on each one, once.
 - **`secrets`** default to none.
 
 Every field, refusal and fixture: [`format/loop.v1.md`](format/loop.v1.md). How each field maps to Cloudroom: [`adapters/cloudroom.v1.md`](adapters/cloudroom.v1.md). What a host can't do exactly is refused and named, never faked. A host gets an adapter only if a loop can wake or message the agent running the factory.
+
+Runners exist beyond Cloudroom: every one follows [the runner contract](adapters/runner.v1.md), and [T3 scheduled tasks](adapters/t3.v1.md) has its rules and fixtures, though `openwiz loop` doesn't run them yet.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/openwizdev/.github/main/profile/art/map-dark.png">
