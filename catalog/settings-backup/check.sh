@@ -12,6 +12,9 @@ if git show-ref --verify --quiet "$branch" 2>/dev/null; then
     local_tip=$(git rev-parse --verify "$branch^{commit}" 2>/dev/null) ||
         fail 'cannot read the local backup branch'
 elif [ "$?" -eq 1 ]; then
+    ref_diagnostics=$(git for-each-ref --format='' "$branch" 2>&1) ||
+        fail 'cannot read the local backup branch'
+    [ -z "$ref_diagnostics" ] || fail 'cannot read the local backup branch'
     exit 0
 else
     fail 'cannot read the local backup branch'
