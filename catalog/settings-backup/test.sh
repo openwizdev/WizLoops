@@ -66,17 +66,14 @@ expect_check() {
     printf 'PASS: %s\n' "$label"
 }
 
-# comment-ok: The new check owns backup counts; this stale ref used to hide an unpushed commit.
 git update-ref refs/remotes/origin/openwiz/settings "$ahead"
 expect_check 'ahead with misleading tracking ref' 0 '1
 '
 
-# comment-ok: A push by URL advances the remote without updating the home tracking ref.
 git update-ref refs/remotes/origin/openwiz/settings HEAD
 git push -q "$sandbox/remote.git" openwiz/settings
 expect_check 'already pushed with stale tracking ref' 0 ''
 
-# comment-ok: The remote adds an unseen settings commit and an unrelated branch.
 git clone -q -b openwiz/settings "$sandbox/remote.git" "$sandbox/peer"
 git -C "$sandbox/peer" config user.name 'Synthetic Builder'
 git -C "$sandbox/peer" config user.email builder@example.com
@@ -90,17 +87,14 @@ if git cat-file -e "$unrelated" 2>/dev/null; then
     fail 'refresh downloaded an unrelated branch'
 fi
 
-# comment-ok: A stale tracking ref must not hide a missing backup branch.
 git push -q "$sandbox/remote.git" :openwiz/settings
 expect_check 'remote branch uncreated' 0 '2
 '
 
-# comment-ok: Git diagnostic text can contain private paths; the check must fail with fixed text.
 git remote set-url origin "$sandbox/unreadable-remote"
 expect_check 'unreadable remote' 2 ''
 printf 'settings backup check: cannot read the backup branch on origin\n' > "$sandbox/expected"
 cmp -s "$sandbox/expected" "$sandbox/stderr" || fail 'unreadable remote: unexpected stderr'
 
-# comment-ok: No local branch means no backup work even when the remote is unreadable.
 git branch -D openwiz/settings >/dev/null
 expect_check 'local branch uncreated' 0 ''
