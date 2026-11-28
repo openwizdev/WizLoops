@@ -677,6 +677,13 @@ def check_t3():
 
 
 t3_cases = check_t3()
+cron_fixtures = Path(root) / "adapters" / "fixtures" / "cron"
+if cron_fixtures.is_dir() or (Path(root) / "adapters" / "cron.v1.md").exists():
+    code, _ = validate("adapters/fixtures/cron/example.md")
+    if code != 0:
+        problems.append("adapters/fixtures/cron/example.md: expected a valid loop file")
+    if subprocess.run([sys.executable, "-I", str(cron_fixtures / "test_rules.py")], cwd=root).returncode:
+        problems.append("adapters/fixtures/cron/: the cron runner rules check failed")
 outcome_count, proof_count = validate_outcome_fixtures(Path(fixtures) / "outcome")
 
 for p in problems:
