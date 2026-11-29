@@ -131,6 +131,8 @@ def plan(rules, data, case):
     file = posixpath.normpath(case.get("file", data["file"]))
     if file.startswith(("/", "../")) or file == "..":
         raise Refusal("actions-path", "file")
+    if "check" in loop and not check.startswith("#!"):
+        raise Refusal("actions-check", "check.run")
     params = loop.get("params", {})
     for name, value in params.items():
         text(str(value), f"params.{name}")
@@ -141,8 +143,6 @@ def plan(rules, data, case):
     agent = {"<secrets>": secret_lines, "prompt": None, "command": command}
     steps = []
     if "check" in loop:
-        if not check.startswith("#!"):
-            raise Refusal("actions-check", "check.run")
         path = posixpath.join(posixpath.dirname(file), loop["check"]["run"])
         interpreter = check.split("\n", 1)[0][2:].strip(" ")
         text(path + interpreter, "check.run")
@@ -285,6 +285,16 @@ class GitHubActionsFixtures(unittest.TestCase):
                 self.assertEqual((root / "agent.in").exists(), case["agent"])
                 if case["agent"]:
                     self.assertEqual((root / "agent.in").read_text(), f"{prompt}\n\n{NOTE}\n\n{case['stdout']}")
+        with tempfile.TemporaryDirectory() as directory:
+            no_check = (FIXTURES / "no-check.yml").read_text(encoding="utf-8")
+            agent = Path(directory) / "synthetic-agent"
+            agent.write_text('#!/bin/sh\n[ "$1" = --print ] && cat > "$RUNNER_TEMP/agent.in"\n', encoding="utf-8")
+            agent.chmod(0o700)
+            prompt = json.loads(re.search(r"(?m)^          WIZLOOP_PROMPT: (.*)$", no_check)[1])
+            env = {"PATH": f"{directory}:/usr/bin:/bin", "RUNNER_TEMP": directory, "WIZLOOP_PROMPT": prompt}
+            subprocess.run(bash + ["-c", run_script(no_check, "      - env:")], cwd=directory, env=env, check=True)
+            self.assertEqual((Path(directory) / "agent.in").read_text(encoding="utf-8"), prompt + "\n")
+            self.assertEqual(prompt, 'Read the "waiting" messages.\nThen write a caf\u00e9 note.')
         outcomes = re.findall(r"(?m)^\| (quiet|output|failed|no check) \| ([01]) \| ([a-z]+) \|$", self.rules)
         self.assertEqual(outcomes, [("quiet", "0", "success"), ("output", "1", "success"),
                                     ("no check", "1", "success"), ("failed", "0", "failure")])
