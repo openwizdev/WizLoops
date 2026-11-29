@@ -11,6 +11,7 @@ file in the [format](../format/loop.v1.md).
 | `hourly-status` | Posts an hourly status line, only when something changed |
 | `morning-digest` | Sends the owner a daily digest at a fixed local time |
 | `stall-sweep` | Finds work waiting with no progress, and says why |
+| [`triage-sweep`](triage-sweep.md) | Opt-in home loop that triages newly listed issues outside a plan graph |
 | `workflow-kick` | Starts a CI workflow on time from its check alone; no agent ever starts |
 
 ## Layout
