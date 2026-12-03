@@ -8,6 +8,7 @@ file in the [format](../format/loop.v1.md).
 | --- | --- |
 | [`docs-truth`](docs-truth.md) | Files one issue per missing docs command, path, or contract and closes resolved issues |
 | `fleet-check` | Wakes a fleet's manager only when its spec has something due |
+| [`github-events`](github-events.md) | Opt-in ten-minute polling for one spec using the GE1 fallback, with a separate 30-minute safety net |
 | `hourly-status` | Posts an hourly status line, only when something changed |
 | `morning-digest` | Sends the owner a daily digest at a fixed local time |
 | `stall-sweep` | Finds work waiting with no progress, and says why |
