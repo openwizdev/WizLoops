@@ -1,0 +1,7 @@
+AssertionError: False is not true : adapters/github-actions.v1.md: not found, so the GitHub Actions fixtures have no rules
+FAILED (failures=4)
+test_export (__main__.GitHubActionsFixtures.test_export) ... FAIL
+test_fire (__main__.GitHubActionsFixtures.test_fire) ... FAIL
+test_no_secret_value_or_extra_permission (__main__.GitHubActionsFixtures.test_no_secret_value_or_extra_permission) ... FAIL
+test_plan (__main__.GitHubActionsFixtures.test_plan) ... FAIL
+validate: adapters/fixtures/github-actions/: the GitHub Actions runner rules check failed
