@@ -340,13 +340,19 @@ def shell_sites(text):
         start = i
         statement = lines[i]
         i += 1
-        while statement.endswith("\\") and i < len(lines):
-            statement = statement[:-1] + " " + lines[i].lstrip()
-            i += 1
-        try:
-            words = shell_words(statement)
-        except ValueError:
-            words = []
+        while True:
+            if statement.endswith("\\") and i < len(lines):
+                statement = statement[:-1] + " " + lines[i].lstrip()
+                i += 1
+                continue
+            try:
+                words = shell_words(statement)
+                break
+            except ValueError:
+                if i == len(lines):
+                    raise AuditError(f"incomplete shell statement at line {start + 1}") from None
+                statement += "\n" + lines[i]
+                i += 1
         segment = []
         for word in (*words, ";"):
             if word and all(c in "();|&<>" for c in word):
@@ -354,12 +360,18 @@ def shell_sites(text):
                     "then", "do", "if", "elif", "else", "exec", "command", "env", "!", "{"
                 } or re.fullmatch(r"[A-Za-z_]\w*=.*", segment[0])):
                     segment.pop(0)
-                if call := command(segment):
+                if (len(segment) >= 3 and segment[0] == "timeout"
+                        and re.fullmatch(r"[0-9]+[smhd]?", segment[1])):
+                    segment = segment[2:]
+                call = command(segment)
+                if re.match(r"(?:\$[A-Za-z_]\w* )?sh \$[A-Za-z_]\w*(?: |$)", " ".join(segment)):
+                    call = "sh (configured helper)"
+                if call:
                     yield start + 1, call, " ".join(segment)
                 segment = []
             else:
                 segment.append(word)
-        mark = HEREDOC.search(statement) if words else None
+        mark = HEREDOC.search(statement) if "<<" in words else None
         if mark:
             beginning = i
             while i < len(lines) and lines[i].strip() != mark[1]:
@@ -384,9 +396,8 @@ def source_files(root, roots):
                              and not d.startswith(".") and not (Path(directory) / d).is_symlink())
             for file in sorted(files):
                 path = Path(directory) / file
-                if (file == "test.py" or file.startswith(("test_", "test-", "."))
-                        or file.endswith(("_test.py", "_tests.rs"))
-                        ):
+                if (file in {"test.py", "test.sh"} or file.startswith(("test_", "test-", "."))
+                        or file.endswith(("_test.py", "_tests.rs"))):
                     continue
                 if path.suffix in (".rs", ".py", ".sh") or not path.suffix:
                     if path.is_symlink() or not path.is_file():
@@ -398,8 +409,11 @@ def scan(root, roots=SOURCE_ROOTS):
     result = []
     repeats = Counter()
     try:
-        optional = root / OPTIONAL_SOURCE_ROOT
-        if os.path.lexists(optional):
+        try:
+            (root / OPTIONAL_SOURCE_ROOT).lstat()
+        except FileNotFoundError:
+            pass
+        else:
             roots = (*roots, OPTIONAL_SOURCE_ROOT)
         for path in source_files(root, roots):
             relative = path.relative_to(root).as_posix()

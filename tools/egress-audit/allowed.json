@@ -1,1 +1,12 @@
-[]
+[
+  {"path": "catalog/docs-truth/check.sh", "call": "gh api", "site": "e4cc52d953b7aacc-1", "reason": "owner-started: run the configured docs check to read source snapshots and reconcile drift issues"},
+  {"path": "catalog/fleet-check/check.sh", "call": "sh (configured helper)", "site": "26b712ad4c979246-1", "reason": "owner-started: run the configured fleet helper to read the selected spec from GitHub"},
+  {"path": "catalog/hourly-status/check.sh", "call": "gh api", "site": "231a5771beed2c75-1", "reason": "owner-started: run the configured status check to read the spec and its pull requests"},
+  {"path": "catalog/morning-digest/check.sh", "call": "gh search", "site": "bbb472def334b54d-1", "reason": "owner-started: run the configured digest to search GitHub for work needing attention"},
+  {"path": "catalog/settings-backup/check.sh", "call": "git ls-remote", "site": "eb7dc346d46af8bb-1", "reason": "owner-started: check the configured settings backup branch tip on origin"},
+  {"path": "catalog/settings-backup/check.sh", "call": "git fetch", "site": "1aff2b575462d0b7-1", "reason": "owner-started: fetch the remote backup tip to compare with the local branch"},
+  {"path": "catalog/stall-sweep/check.sh", "call": "gh pr", "site": "097419c851a65741-1", "reason": "owner-started: run the configured stall check to list open pull requests"},
+  {"path": "catalog/triage-sweep/check.sh", "call": "gh api", "site": "c339608ac734de78-1", "reason": "owner-started: run the configured triage check to read open issues and labels"},
+  {"path": "catalog/workflow-kick/check.sh", "call": "gh workflow", "site": "2dc1839e8b88bc99-1", "reason": "owner-started: dispatch the workflow and ref specified by the configured loop"},
+  {"path": "tools/comment-check/drift.py", "call": "urllib.request.urlopen", "site": "a12924fa98b97333-1", "reason": "owner-started: check the carried comment checker against the pinned public source in pull request CI"}
+]
