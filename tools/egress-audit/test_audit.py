@@ -62,6 +62,84 @@ class Audit(unittest.TestCase):
         self.assertRegex(lines[0], r'^unlisted: catalog/sample\.sh:2 gh api [0-9a-f]{16}-1$')
         self.assertRegex(lines[1], r'^unlisted: catalog/sample\.sh:4 sh \(configured helper\) [0-9a-f]{16}-1$')
 
+    def assert_unlisted(self, script, line, call):
+        (self.catalog / 'sample.sh').write_text(script, encoding='utf-8')
+        result = audit(self.root)
+        self.assertEqual((result.returncode, result.stdout), (1, ''), result.stdout)
+        self.assertRegex(result.stderr, rf'\Aunlisted: catalog/sample\.sh:{line} {call} [0-9a-f]{{16}}-1\n\Z')
+
+    def test_configured_helper_with_shell_options(self):
+        for command, shell in (
+            ('due=$(sh -- "$helper" spec "$spec" </dev/null)', 'sh'),
+            ('sh "${helper}" spec "$spec"', 'sh'),
+            ('sh -e "$helper" spec "$spec"', 'sh'),
+            ('bash -eu -- "$helper" spec "$spec"', 'bash'),
+            ('dash -o errexit "$helper" spec "$spec"', 'dash'),
+            ('ksh "$helper" spec "$spec"', 'ksh'),
+            ('zsh -- "$helper" spec "$spec"', 'zsh'),
+            ('/bin/sh -- "$helper" spec "$spec"', 'sh'),
+        ):
+            with self.subTest(command=command):
+                self.assert_unlisted(command + '\n', 1, rf'{shell} \(configured helper\)')
+
+    def test_iterated_timeout_and_variable_wrappers(self):
+        for command in (
+            'timeout -k 5 40 gh pr list',
+            'timeout -s TERM 40 gh pr list',
+            'timeout -vk5 -sTERM 40 gh pr list',
+            'timeout --signal TERM --kill-after 5 --foreground 40 gh pr list',
+            'timeout --signal=TERM --kill-after=5 --preserve-status -- 1.5m gh pr list',
+            'timeout 40 env FOO=1 gh pr list',
+            'timeout "$t" gh pr list',
+            'timeout "${t}" gh pr list',
+            '$deadline gh pr list',
+            '"${deadline}" gh pr list',
+            'env -i -u EXAMPLE command -p timeout 40 exec gh pr list',
+            'timeout 40 timeout 30 gh pr list',
+            'timeout "$t" sh -- "$helper" spec "$spec"',
+        ):
+            with self.subTest(command=command):
+                call = r'sh \(configured helper\)' if ' "$helper"' in command else 'gh pr'
+                self.assert_unlisted(command + '\n', 1, call)
+
+    def test_inline_python_uses_the_python_scanner_and_shell_line_numbers(self):
+        for script, line, call in (
+            ("printf '%s' '{}' | python3 -I -c '\n"
+             'import urllib.request\n'
+             'urllib.request.urlopen("https://example.invalid/")\n'
+             "'\n", 3, r'urllib\.request\.urlopen'),
+            ("printf '%s' '{}' | env EXAMPLE=1 python3 -I \\\n"
+             "  -c '\n"
+             'import subprocess\n'
+             'subprocess.run(["git", "fetch"])\n'
+             "' example\n", 4, 'git fetch'),
+            ('/usr/bin/python3.12 -Ic \'import socket; socket.socket()\'\n', 1, r'socket\.socket'),
+            ('python -c\'import urllib.request; urllib.request.urlopen("https://example.invalid/")\'\n',
+             1, r'urllib\.request\.urlopen'),
+        ):
+            with self.subTest(script=script):
+                self.assert_unlisted(script, line, call)
+
+    def test_malformed_inline_python_is_refused_at_the_shell_line(self):
+        (self.catalog / 'sample.sh').write_text(
+            "python3 -I \\\n  -c '\nimport sys\ndef broken(\n'\n", encoding='utf-8',
+        )
+        result = audit(self.root)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (1, '', 'egress audit: catalog/sample.sh: invalid Python source at line 4\n'))
+
+    def test_wrapper_arguments_that_do_not_execute_a_helper_or_inline_python(self):
+        (self.catalog / 'sample.sh').write_text(
+            'command -v gh pr list\n'
+            'sh -c \'printf "%s" "$1"\' "$helper"\n'
+            'sh -s "$helper"\n'
+            'python3 -m example -c "not Python source"\n'
+            'python3 -- example.py -c "not Python source"\n'
+            'printf "%s" "python3 -c" "not Python source"\n',
+            encoding='utf-8',
+        )
+        self.assert_clean(self.root, 0)
+
     def test_runner_root_absent_present_and_unsafe(self):
         runners = self.root / 'runners'
         self.assert_clean(self.root, 0)
