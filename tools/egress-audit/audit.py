@@ -109,11 +109,12 @@ def argv(expr):
     return literals(expr)
 
 
-def python_sites(text):
+def python_sites(text, line_offset=0):
     try:
         tree = ast.parse(text)
     except SyntaxError as error:
-        raise AuditError(f"invalid Python source at line {error.lineno}") from None
+        line = line_offset + (error.lineno or 1)
+        raise AuditError(f"invalid Python source at line {line}") from None
     source_functions = {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
     aliases = {}
     openers = set()
@@ -194,14 +195,14 @@ def python_sites(text):
             if (isinstance(value, (ast.List, ast.Tuple, ast.BinOp))
                     and any(qualified(target) in {"argv", "args", "cmd", "command"} for target in targets)):
                 if call := command(argv(value)):
-                    yield value.lineno, call, ast.get_source_segment(text, value)
+                    yield line_offset + value.lineno, call, ast.get_source_segment(text, value)
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 if PYTHON_SHEBANG.match(value.value):
                     for line, call, source in python_sites(value.value):
-                        yield value.lineno + line - 1, call, source
+                        yield line_offset + value.lineno + line - 1, call, source
                 elif SHELL_SHEBANG.match(value.value):
                     for line, call, source in shell_sites(value.value):
-                        yield value.lineno + line - 1, call, source
+                        yield line_offset + value.lineno + line - 1, call, source
         if not isinstance(node, ast.Call):
             continue
         name = qualified(node.func)
@@ -210,7 +211,7 @@ def python_sites(text):
             for consumed, prefix, suffix in forwarding:
                 words = [word for arg in node.args[consumed:] for word in argv(arg)]
                 if call := command([*prefix, *words, *suffix]):
-                    yield node.lineno, call, source or call
+                    yield line_offset + node.lineno, call, source or call
             continue
         resolved = resolve(name)
         receiver = qualified(node.func.value) if isinstance(node.func, ast.Attribute) else ""
@@ -248,7 +249,7 @@ def python_sites(text):
             ):
                 if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
                     for offset, operation, source in shell_sites(node.args[0].value):
-                        yield node.lineno + offset - 1, operation, source
+                        yield line_offset + node.lineno + offset - 1, operation, source
             elif process:
                 for arg in node.args:
                     if call := command(argv(arg)):
@@ -263,7 +264,7 @@ def python_sites(text):
                     words.extend(word for arg in node.args if isinstance(arg, (ast.List, ast.Tuple)) for word in argv(arg))
                 call = command([tool, *words])
         if call:
-            yield node.lineno, call, ast.get_source_segment(text, node) or call
+            yield line_offset + node.lineno, call, ast.get_source_segment(text, node) or call
 
 
 def rust_sites(text, relative):
@@ -321,10 +322,109 @@ def rust_sites(text, relative):
                 yield text.count("\n", 0, token.start()) + 1, call, segment
 
 
-def shell_words(line):
-    lexer = shlex.shlex(line, posix=True, punctuation_chars="();|&<>")
+VARIABLE = re.compile(r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=.*", re.S)
+SHELLS = {"sh", "bash", "dash", "ksh", "zsh"}
+SHELL_PREFIXES = {"then", "do", "if", "elif", "else", "!", "{"}
+PYTHON_COMMAND = re.compile(r"(?:.*/)?python(?:3(?:\.\d+)?)?")
+
+
+def shell_words(statement):
+    lexer = shlex.shlex(statement, posix=True, punctuation_chars="();|&<>")
     lexer.whitespace_split = True
-    return list(lexer)
+    for word in lexer:
+        end = lexer.instream.tell()
+        trailing_newline = statement[end - 1:end] == "\n"
+        yield word, lexer.lineno - word.count("\n") - trailing_newline
+
+
+def first_operand(words, index, *, short_values="", long_values=(), stop_short="", plus=False):
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            return index + 1
+        if word.startswith("--"):
+            index += 2 if word in long_values else 1
+            continue
+        if len(word) < 2 or not (word.startswith("-") or (plus and word.startswith("+"))):
+            break
+        index += 1
+        for offset, option in enumerate(word[1:], 2):
+            if option in stop_short:
+                return len(words)
+            if option in short_values:
+                if offset == len(word):
+                    index += 1
+                break
+    return min(index, len(words))
+
+
+def invocation_start(words):
+    index = 0
+    while index < len(words):
+        word = words[index]
+        tool = word.rsplit("/", 1)[-1]
+        if word in SHELL_PREFIXES or ASSIGNMENT.fullmatch(word) or (
+            index + 1 < len(words) and VARIABLE.fullmatch(word)
+        ):
+            index += 1
+        elif tool == "timeout":
+            duration = first_operand(words, index + 1, short_values="ks",
+                                     long_values=("--kill-after", "--signal"))
+            index = duration + 1
+        elif tool == "env":
+            index = first_operand(words, index + 1, short_values="uC",
+                                  long_values=("--unset", "--chdir"))
+        elif word == "command":
+            index = first_operand(words, index + 1, stop_short="vV")
+        elif word == "exec":
+            index = first_operand(words, index + 1, short_values="a")
+        else:
+            break
+    return index
+
+
+def inline_python(words):
+    index = 1
+    while index < len(words):
+        word, line = words[index]
+        index += 1
+        if word == "--check-hash-based-pycs":
+            index += 1
+            continue
+        if len(word) < 2 or not word.startswith("-") or word.startswith("--"):
+            return None
+        for offset, option in enumerate(word[1:], 2):
+            if option == "m":
+                return None
+            if option == "c":
+                if offset < len(word):
+                    return word[offset:], line
+                return words[index] if index < len(words) else None
+            if option in "WX":
+                if offset == len(word):
+                    index += 1
+                break
+    return None
+
+
+def shell_segment(segment, line_offset):
+    words = [word for word, _ in segment]
+    index = invocation_start(words)
+    if index >= len(words):
+        return
+    tool = words[index].rsplit("/", 1)[-1]
+    call = command(words[index:])
+    if tool in SHELLS:
+        script = first_operand(words, index + 1, short_values="oO", plus=True,
+                               long_values=("--init-file", "--rcfile"), stop_short="cs")
+        if script < len(words) and VARIABLE.fullmatch(words[script]):
+            call = f"{tool} (configured helper)"
+    if call:
+        yield line_offset + segment[index][1], call, " ".join(words[index:])
+    if PYTHON_COMMAND.fullmatch(words[index]) and (inline := inline_python(segment[index:])):
+        source, line = inline
+        yield from python_sites(source, line_offset + line - 1)
 
 
 def shell_sites(text):
@@ -332,8 +432,7 @@ def shell_sites(text):
     if "python_below = True" in lines:
         split = lines.index("python_below = True") + 1
         yield from shell_sites("\n".join(lines[:split - 1]))
-        for line, call, source in python_sites("\n".join(lines[split:])):
-            yield split + line, call, source
+        yield from python_sites("\n".join(lines[split:]), split)
         return
     i = 0
     while i < len(lines):
@@ -342,11 +441,11 @@ def shell_sites(text):
         i += 1
         while True:
             if statement.endswith("\\") and i < len(lines):
-                statement = statement[:-1] + " " + lines[i].lstrip()
+                statement = statement[:-1] + "\n" + lines[i]
                 i += 1
                 continue
             try:
-                words = shell_words(statement)
+                words = list(shell_words(statement))
                 break
             except ValueError:
                 if i == len(lines):
@@ -354,31 +453,19 @@ def shell_sites(text):
                 statement += "\n" + lines[i]
                 i += 1
         segment = []
-        for word in (*words, ";"):
+        for word, line in (*words, (";", 0)):
             if word and all(c in "();|&<>" for c in word):
-                while segment and (segment[0] in {
-                    "then", "do", "if", "elif", "else", "exec", "command", "env", "!", "{"
-                } or re.fullmatch(r"[A-Za-z_]\w*=.*", segment[0])):
-                    segment.pop(0)
-                if (len(segment) >= 3 and segment[0] == "timeout"
-                        and re.fullmatch(r"[0-9]+[smhd]?", segment[1])):
-                    segment = segment[2:]
-                call = command(segment)
-                if re.match(r"(?:\$[A-Za-z_]\w* )?sh \$[A-Za-z_]\w*(?: |$)", " ".join(segment)):
-                    call = "sh (configured helper)"
-                if call:
-                    yield start + 1, call, " ".join(segment)
+                yield from shell_segment(segment, start)
                 segment = []
             else:
-                segment.append(word)
-        mark = HEREDOC.search(statement) if "<<" in words else None
+                segment.append((word, line))
+        mark = HEREDOC.search(statement) if any(word == "<<" for word, _ in words) else None
         if mark:
             beginning = i
             while i < len(lines) and lines[i].strip() != mark[1]:
                 i += 1
-            if any(re.fullmatch(r"(?:.*/)?python(?:3(?:\.\d+)?)?", word) for word in words):
-                for line, call, source in python_sites("\n".join(lines[beginning:i])):
-                    yield beginning + line, call, source
+            if any(PYTHON_COMMAND.fullmatch(word) for word, _ in words):
+                yield from python_sites("\n".join(lines[beginning:i]), beginning)
             if i < len(lines):
                 i += 1
 
