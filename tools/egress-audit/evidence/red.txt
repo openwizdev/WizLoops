@@ -1,0 +1,4 @@
+$ python3 -I tools/egress-audit/test_audit.py
+FAIL: test_planted_timeout_wrapped_gh_is_unlisted
+AssertionError: 0 != 1 : audit accepted an unlisted timeout-wrapped gh call
+Exit status: 1
