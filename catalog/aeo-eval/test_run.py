@@ -321,16 +321,27 @@ print("OpenWiz is open source software for running fleets of coding agents: http
                         clock.now = 970
                         raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
                     result = real_run(*args, **kwargs)
-                    clock.now = 970 if interrupted == "between queries" else 960
+                    clock.now = 960
                     return result
 
-                with patch.object(runner, "time", SimpleNamespace(monotonic=lambda: clock.now), create=True):
-                    with patch.object(runner.subprocess, "run", side_effect=run_query):
-                        status = runner.main([
-                            "--output-dir", str(out), "--card-file", str(card),
-                            "--chatgpt-cmd", fake, "--claude-cmd", fake, "--gemini-cmd", fake,
-                            "--run-at", "2026-11-29T06:15:00Z",
-                        ])
+                real_score = runner.load_scorer()
+
+                def score_query(answer, citations):
+                    result = real_score(answer, citations)
+                    if interrupted == "between queries":
+                        clock.now = 970
+                    return result
+
+                with (
+                    patch.object(runner, "time", SimpleNamespace(monotonic=lambda: clock.now), create=True),
+                    patch.object(runner.subprocess, "run", side_effect=run_query),
+                    patch.object(runner, "load_scorer", return_value=score_query),
+                ):
+                    status = runner.main([
+                        "--output-dir", str(out), "--card-file", str(card),
+                        "--chatgpt-cmd", fake, "--claude-cmd", fake, "--gemini-cmd", fake,
+                        "--run-at", "2026-11-29T06:15:00Z",
+                    ])
                 self.assertEqual(status, 0)
                 report = json.loads((out / "latest.json").read_text())
                 for engine in ("chatgpt", "claude", "gemini"):

@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from contextlib import nullcontext
 from pathlib import Path
 
 
@@ -16,6 +18,10 @@ HERE = Path(__file__).resolve().parent
 GROUPS = ("brand", "category", "compare")
 ENGINE_ORDER = ("chatgpt", "perplexity", "claude", "gemini", "google-ai-overviews")
 APPROVAL_REASON = "not run: needs the owner's approval of a key or a spend"
+QUERY_BUDGET = 870
+DEADLINE_REASON = "Eval deadline reached before all queries completed"
+GEMINI_PROFILE_REASON = "Gemini needs an existing personal OAuth free-tier profile"
+ANSWER_FIELDS = {"chatgpt": "answer", "claude": "result", "gemini": "response"}
 URL_RE = re.compile(r"""\bhttps?://[^\s<>"'\[\]()`]+""", re.IGNORECASE)
 RFC3339_Z = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
@@ -54,29 +60,26 @@ def extract_urls(value, out):
                 extract_urls(value[key], out)
 
 
-def parse_cli_output(stdout):
+def parse_cli_output(engine, stdout):
     raw = stdout.strip()
     citations = []
-    if not raw:
-        return "", []
-    try:
-        parsed = json.loads(raw)
-    except ValueError:
+    if engine == "chatgpt" and raw and not raw.startswith(("{", "[")):
         extract_urls(raw, citations)
         return raw, citations
-    if isinstance(parsed, dict):
-        answer = ""
-        for field in ("answer", "result", "response", "text", "output"):
-            candidate = parsed.get(field)
-            if isinstance(candidate, str):
-                answer = candidate
-                break
-        extract_urls(parsed, citations)
-        extract_urls(answer, citations)
-        return answer, citations
-    text = raw
-    extract_urls(text, citations)
-    return text, citations
+    try:
+        envelope = json.loads(raw)
+    except ValueError:
+        raise ValueError("CLI returned unusable output") from None
+    if not isinstance(envelope, dict):
+        raise ValueError("CLI returned unusable output")
+    if envelope.get("error") is not None or envelope.get("is_error", False) is not False:
+        raise ValueError("CLI returned an error response")
+    answer = envelope.get(ANSWER_FIELDS[engine])
+    if not isinstance(answer, str) or (answer and not answer.strip()):
+        raise ValueError("CLI returned no usable answer field")
+    extract_urls(envelope, citations)
+    extract_urls(answer, citations)
+    return answer, citations
 
 
 def build_command(engine, executable, query):
@@ -88,12 +91,12 @@ def build_command(engine, executable, query):
     if engine == "chatgpt":
         return [
             executable,
+            "--search",
             "exec",
             "--skip-git-repo-check",
             "--sandbox",
             "read-only",
             "--ephemeral",
-            "--search",
             prompt,
         ]
     if engine == "claude":
@@ -103,78 +106,103 @@ def build_command(engine, executable, query):
             "--no-session-persistence",
             "--output-format",
             "json",
+            prompt,
             "--allowedTools",
             "WebSearch",
-            prompt,
         ]
     if engine == "gemini":
         return [executable, "-p", prompt, "--output-format", "json"]
     raise ValueError(f"unknown CLI engine: {engine}")
 
 
-def run_cli_engine(engine, executable, queries, score_answer, timeout):
+def not_run(reason):
+    return {"status": "not run", "reason": reason, "results": None, "rates": None}
+
+
+def gemini_environment(home):
+    profile = Path(os.environ.get("AEO_GEMINI_FREE_TIER_HOME", ""))
+    if not profile.is_absolute():
+        raise ValueError(GEMINI_PROFILE_REASON)
+    config = profile / ".gemini"
+    try:
+        auth = json.loads((config / "settings.json").read_text(encoding="utf-8"))["security"]["auth"]
+        credentials = json.loads((config / "oauth_creds.json").read_text(encoding="utf-8"))
+        refresh_token = credentials["refresh_token"]
+        if auth["selectedType"] != "oauth-personal" or auth.get("enforcedType", "oauth-personal") != "oauth-personal":
+            raise ValueError
+        if "type" in credentials or not isinstance(refresh_token, str) or not refresh_token.strip():
+            raise ValueError
+    except (OSError, KeyError, TypeError, ValueError):
+        raise ValueError(GEMINI_PROFILE_REASON) from None
+
+    user_config = home / ".gemini"
+    user_config.mkdir(mode=0o700)
+    credentials_file = user_config / "oauth_creds.json"
+    credentials_file.touch(mode=0o600)
+    credentials_file.write_text(json.dumps({"refresh_token": refresh_token}), encoding="utf-8")
+    (home / ".env").touch()
+    auth_settings = json.dumps({
+        "security": {"auth": {"selectedType": "oauth-personal", "enforcedType": "oauth-personal"}}
+    })
+    system_settings = home / "settings.json"
+    system_settings.write_text(auth_settings, encoding="utf-8")
+    return {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "HOME": str(home),
+        "GEMINI_CLI_HOME": str(home),
+        "GEMINI_CLI_SYSTEM_SETTINGS_PATH": str(system_settings),
+        "GEMINI_CLI_SYSTEM_DEFAULTS_PATH": str(home / "defaults.json"),
+    }
+
+
+def run_cli_engine(engine, executable, queries, score_answer, timeout, deadline, env=None):
     resolved = shutil.which(executable)
     if not resolved:
-        return {
-            "status": "not run",
-            "reason": f"CLI not found: {executable}",
-            "results": None,
-            "rates": None,
-        }, {}
+        return not_run("CLI not found"), {}
+    resolved = os.path.abspath(resolved)
 
     results = {}
     recordings = {}
     for item in queries:
         qid = item["id"]
         cmd = build_command(engine, resolved, item["query"])
-        with tempfile.TemporaryDirectory(prefix=f"aeo-{engine}-{qid}-") as session_dir:
+        with tempfile.TemporaryDirectory(
+            prefix=f"aeo-{engine}-{qid}-", dir=env["HOME"] if env is not None else None
+        ) as session_dir:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return not_run(DEADLINE_REASON), recordings
             try:
                 proc = subprocess.run(
                     cmd,
                     cwd=session_dir,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
-                    text=True,
-                    timeout=timeout,
+                    encoding="utf-8",
+                    timeout=min(timeout, remaining),
+                    env=env,
                 )
             except subprocess.TimeoutExpired:
-                return {
-                    "status": "not run",
-                    "reason": f"Query {qid} timed out after {timeout}s",
-                    "results": None,
-                    "rates": None,
-                }, recordings
-            except OSError as error:
-                return {
-                    "status": "not run",
-                    "reason": single_line(f"Failed to run {executable}: {error}"),
-                    "results": None,
-                    "rates": None,
-                }, recordings
+                reason = DEADLINE_REASON if remaining <= timeout else f"Query {qid} timed out after {timeout}s"
+                return not_run(reason), recordings
+            except OSError:
+                return not_run(f"Query {qid} failed to start the CLI"), recordings
+            except UnicodeError:
+                return not_run(f"Query {qid}: CLI returned unusable output"), recordings
 
+        if time.monotonic() >= deadline:
+            return not_run(DEADLINE_REASON), recordings
         if proc.returncode != 0:
-            detail = single_line(proc.stderr or proc.stdout)
-            reason = f"Query {qid} exited {proc.returncode}"
-            if detail:
-                reason = f"{reason}: {detail}"
-            return {
-                "status": "not run",
-                "reason": single_line(reason),
-                "results": None,
-                "rates": None,
-            }, recordings
-
-        answer, citations = parse_cli_output(proc.stdout)
+            return not_run(f"Query {qid} exited {proc.returncode}"), recordings
+        try:
+            answer, citations = parse_cli_output(engine, proc.stdout)
+        except ValueError as error:
+            return not_run(f"Query {qid}: {error}"), recordings
         recordings[qid] = {"query": item["query"], "answer": answer, "citations": citations}
         results[qid] = score_answer(answer, citations)
 
     if len(results) != len(queries):
-        return {
-            "status": "not run",
-            "reason": "Interrupted before all 30 queries completed",
-            "results": None,
-            "rates": None,
-        }, recordings
+        return not_run("Interrupted before all 30 queries completed"), recordings
 
     rates = {}
     for group in GROUPS:
@@ -265,6 +293,7 @@ def parse_args(argv):
 
 
 def main(argv=None):
+    deadline = time.monotonic() + QUERY_BUDGET
     args = parse_args(argv)
     if args.query_timeout < 1:
         print("query-timeout must be >= 1", file=sys.stderr)
@@ -290,14 +319,21 @@ def main(argv=None):
     all_recordings = {}
     for engine in ENGINE_ORDER:
         if engine in ("perplexity", "google-ai-overviews"):
-            engines[engine] = {
-                "status": "not run",
-                "reason": APPROVAL_REASON,
-                "results": None,
-                "rates": None,
-            }
+            engines[engine] = not_run(APPROVAL_REASON)
             continue
-        entry, recs = run_cli_engine(engine, cli_cmds[engine], queries, score_answer, args.query_timeout)
+        if time.monotonic() >= deadline:
+            engines[engine] = not_run(DEADLINE_REASON)
+            continue
+        profile = tempfile.TemporaryDirectory(prefix="aeo-gemini-home-") if engine == "gemini" else nullcontext()
+        with profile as home:
+            try:
+                env = gemini_environment(Path(home)) if home is not None else None
+            except (OSError, ValueError):
+                engines[engine] = not_run(GEMINI_PROFILE_REASON)
+                continue
+            entry, recs = run_cli_engine(
+                engine, cli_cmds[engine], queries, score_answer, args.query_timeout, deadline, env
+            )
         engines[engine] = entry
         if recs:
             all_recordings[engine] = recs
