@@ -111,8 +111,8 @@ Validate every dynamic value before inserting it in the workflow. Refuse
 `${{` anywhere in rendered text, including starter metadata, every harness
 argument and the prompt after parameter expansion. Also refuse characters
 YAML cannot preserve (U+007F to U+009F, U+2028, U+2029, U+FEFF, U+FFFE,
-U+FFFF and unpaired surrogates). Shell arguments additionally refuse NUL,
-carriage return and line feed so each command occupies one script line.
+U+FFFF and unpaired surrogates). For literal script lines, shell arguments
+also refuse ASCII control characters other than tab.
 These refusals name the affected field (`actions-text`). The loop file's
 path must stay inside the repository (`actions-path`).
 

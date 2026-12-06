@@ -93,7 +93,7 @@ def text(value, field):
 
 
 def shell_arg(value, field):
-    if re.search(r"[\x00\r\n]", value) or UNPRINTABLE.search(value):
+    if re.search(r"[\x00-\x08\x0a-\x1f]", value) or UNPRINTABLE.search(value):
         raise Refusal("actions-text", field)
     return shlex.quote(value)
 
