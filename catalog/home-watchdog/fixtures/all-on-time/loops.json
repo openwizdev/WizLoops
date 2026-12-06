@@ -1,0 +1,50 @@
+{
+  "schema": "openwiz.home.v1",
+  "loops": {
+    "home-watchdog": {
+      "task_id": "task-home-watchdog",
+      "schedule": {
+        "type": "interval",
+        "everyMs": 900000
+      },
+      "path": "loops/home-watchdog.md",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "triage-sweep": {
+      "task_id": "task-triage-sweep",
+      "schedule": {
+        "type": "interval",
+        "everyMs": 900000
+      },
+      "path": "loops/triage-sweep.md",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    "morning-digest": {
+      "task_id": "task-morning-digest",
+      "schedule": {
+        "type": "fixed_time",
+        "timeOfDay": "09:00",
+        "timeZone": "UTC"
+      },
+      "path": "loops/morning-digest.md",
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    "one-shot": {
+      "task_id": "task-one-shot",
+      "schedule": {
+        "type": "once",
+        "runAt": "2030-01-02T12:00:00Z"
+      },
+      "path": "loops/one-shot.md",
+      "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+    },
+    "gh-hook": {
+      "task_id": "task-gh-hook",
+      "schedule": {
+        "type": "webhook"
+      },
+      "path": "loops/gh-hook.md",
+      "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+    }
+  }
+}

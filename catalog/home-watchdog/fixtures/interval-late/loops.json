@@ -1,0 +1,32 @@
+{
+  "schema": "openwiz.home.v1",
+  "loops": {
+    "home-watchdog": {
+      "task_id": "task-home-watchdog",
+      "schedule": {
+        "type": "interval",
+        "everyMs": 900000
+      },
+      "path": "loops/home-watchdog.md",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "settings-backup": {
+      "task_id": "task-settings-backup",
+      "schedule": {
+        "type": "interval",
+        "everyMs": 900000
+      },
+      "path": "loops/settings-backup.md",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "triage-sweep": {
+      "task_id": "task-triage-sweep",
+      "schedule": {
+        "type": "interval",
+        "everyMs": 900000
+      },
+      "path": "loops/triage-sweep.md",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    }
+  }
+}

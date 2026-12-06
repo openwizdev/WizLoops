@@ -1,0 +1,22 @@
+{
+  "schema": "openwiz.home.v1",
+  "loops": {
+    "triage-sweep": {
+      "task_id": "task-triage-sweep",
+      "schedule": {
+        "type": "interval",
+        "everyMs": 900000
+      },
+      "path": "loops/triage-sweep.md",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    "gh-hook": {
+      "task_id": "task-gh-hook",
+      "schedule": {
+        "type": "webhook"
+      },
+      "path": "loops/gh-hook.md",
+      "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+    }
+  }
+}

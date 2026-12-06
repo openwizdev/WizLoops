@@ -1,0 +1,6 @@
+{
+  "tasks": [
+    {"id": "task-triage-sweep", "lastRunStatus": "succeeded"},
+    {"id": "task-settings-backup", "lastRunStatus": "succeeded"}
+  ]
+}
