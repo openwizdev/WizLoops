@@ -206,6 +206,135 @@ class GitHubActionsFixtures(unittest.TestCase):
         check = (FIXTURES / loop["check"]["run"]).read_text(encoding="utf-8")
         self.data.update(loop=loop, body=body, check=check)
 
+    def test_no_check_uses_yaml_block_for_harness_arguments(self):
+        harness = self.data["harnesses"]["synthetic"]
+        harness["command"].append("Report: status")
+        workflow = plan(self.rules, self.data, {"loop": {"check": None}})["create"]
+        self.assertIn("        run: |\n", workflow)
+        self.assertEqual(run_script(workflow, "      - env:"),
+                         """printf '%s\\n' "$WIZLOOP_PROMPT" | synthetic-agent --print 'Report: status'\n""")
+
+    def test_check_deadline_kills_term_handling_process_group(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            check = root / "loops/syn-digest/check.sh"
+            check.parent.mkdir(parents=True)
+            source = """#!/bin/sh
+trap 'sleep 1; touch parent-finished; exit 0' TERM
+sh -c 'trap "sleep 1; touch child-finished; exit 0" TERM; touch child-started; while :; do sleep 0.1; done' &
+wait
+"""
+            check.write_text(source)
+            result = self.run_generated_check(root, source)
+            self.assertTrue((root / "child-started").exists())
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("check exited ", result.stderr)
+            self.assertEqual((root / "out").read_bytes(), b"")
+            self.assertEqual(sorted(p.name for p in root.glob("*-finished")), [])
+
+    def test_check_preserves_linux_shebang_arguments(self):
+        with tempfile.TemporaryDirectory(prefix="synthetic-") as directory:
+            root = Path(directory)
+            interpreter = root / "interpreter"
+            interpreter.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            interpreter.chmod(0o700)
+            check = root / "loops/syn-digest/check.sh"
+            check.parent.mkdir(parents=True)
+            source = f"#!  {interpreter}\tgroup  'label'  \t\n"
+            check.write_text(source)
+            check.chmod(0o700)
+            direct = subprocess.check_output(["./loops/syn-digest/check.sh"], cwd=root)
+            result = self.run_generated_check(root, source)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(direct, b"group  'label'\n./loops/syn-digest/check.sh\n")
+            self.assertEqual((root / "wizloop-check.out").read_bytes(), direct)
+
+    def test_check_refuses_unrepresentable_shebangs(self):
+        for source in ("#!\n", "#!relative-interpreter\n", "#!/bin/sh\r\n",
+                       "#!/bin/sh " + "x" * 250 + "\n"):
+            with self.subTest(source=source):
+                with self.assertRaises(Refusal) as reason:
+                    plan(self.rules, self.data, {"check": source})
+                self.assertEqual(reason.exception.args, ("actions-check", "check.run"))
+
+    def run_generated_check(self, root, source):
+        (root / "out").write_bytes(b"")
+        workflow = plan(self.rules, self.data, {
+            "loop": {"check": {"run": "syn-digest/check.sh", "timeout": 1}},
+            "check": source,
+        })["create"]
+        script = run_script(workflow, "      - id: check")
+        return subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+            cwd=root, env={**os.environ, "RUNNER_TEMP": str(root), "GITHUB_OUTPUT": str(root / "out")},
+            capture_output=True, text=True, timeout=8,
+        )
+
+    def test_cron_only_counts_midnight_on_adjacent_matching_dates(self):
+        schedules = {
+            "0,58 0,23 * * 1": True,        # Only Mondays.
+            "0,58 0,23 * * 1-2": False,     # Monday and Tuesday.
+            "0,58 0,23 1 1 *": True,        # Only New Year's Day.
+            "0,58 0,23 31,1 1,2 *": False,  # January 31 to February 1.
+            "0,58 0,23 31,1 1,12 *": False, # December 31 to January 1.
+            "0,58 0,23 1 * 1": False,       # A Monday next to the first of a month.
+        }
+        for cron, accepted in schedules.items():
+            with self.subTest(cron=cron):
+                case = {"loop": {"trigger": {"cron": cron, "timezone": "UTC"}}}
+                if accepted:
+                    try:
+                        workflow = plan(self.rules, self.data, case)["create"]
+                    except Refusal as reason:
+                        self.fail(f"schedule should be accepted, got {reason.args}")
+                    self.assertIn(f'    - cron: "{cron}"\n', workflow)
+                else:
+                    with self.assertRaises(Refusal) as reason:
+                        plan(self.rules, self.data, case)
+                    self.assertEqual(reason.exception.args, ("actions-cron", "trigger.cron"))
+
+    def test_secret_keys_cannot_collide_with_generated_environment(self):
+        for name, changes in (
+            ("WIZLOOP_PROMPT", {}),
+            ("WIZLOOP_PROMPT", {"check": None}),
+            ("WIZLOOP_PARAM_INBOX", {}),
+            ("WIZLOOP_FILE", {}),
+            ("WIZLOOP_STARTER", {}),
+        ):
+            with self.subTest(name=name, changes=changes):
+                with self.assertRaises(Refusal) as reason:
+                    plan(self.rules, self.data, {"loop": {
+                        **changes, "secrets": ["SYNTHETIC_AGENT_KEY", name],
+                    }})
+                self.assertEqual(reason.exception.args, ("actions-secrets", "secrets"))
+
+    def test_dynamic_expression_text_is_refused_in_both_step_layouts(self):
+        opener = "$" + "{{"
+        for changes in ({}, {"check": None}):
+            for field in ("starter", "harness.command"):
+                with self.subTest(field=field, changes=changes):
+                    harness = dict(self.data["harnesses"]["synthetic"])
+                    name = "synthetic"
+                    if field == "starter":
+                        name += opener
+                    else:
+                        harness["command"] = [*harness["command"], opener]
+                    data = {**self.data, "harnesses": {name: harness}}
+                    with self.assertRaises(Refusal) as reason:
+                        plan(self.rules, data, {"loop": changes, "starter": "harness:" + name})
+                    self.assertEqual(reason.exception.args, ("actions-text", field))
+
+    def test_named_grants_fail_closed_in_both_step_layouts(self):
+        for changes in ({}, {"check": None}):
+            for requires_login in (True, False):
+                with self.subTest(changes=changes, requires_login=requires_login):
+                    harness = dict(self.data["harnesses"]["synthetic"])
+                    harness["login"] = ["SYNTHETIC_AGENT_KEY"] if requires_login else []
+                    data = {**self.data, "harnesses": {"synthetic": harness}}
+                    with self.assertRaises(Refusal) as reason:
+                        plan(self.rules, data, {"loop": changes})
+                    self.assertEqual(reason.exception.args, ("actions-secrets", "secrets"))
+
     def test_plan(self):
         refusal_fields = {code: re.findall(r"`([^`]+)`", fields)
                           for code, fields in re.findall(r"(?m)^\| `([a-z-]+)` \| (.*?) \|", self.rules)}
