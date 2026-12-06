@@ -17,5 +17,5 @@ jobs:
           persist-credentials: false
       - env:
           WIZLOOP_PROMPT: "Read the \"waiting\" messages.\nThen write a café note."
-          SYNTHETIC_AGENT_KEY: ${{ secrets.SYNTHETIC_AGENT_KEY }}
-        run: printf '%s\n' "$WIZLOOP_PROMPT" | synthetic-agent --print
+        run: |
+          printf '%s\n' "$WIZLOOP_PROMPT" | synthetic-agent --print

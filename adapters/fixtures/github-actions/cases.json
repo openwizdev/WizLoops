@@ -2,12 +2,13 @@
   "file": "loops/syn-digest.md",
   "starter": "harness:synthetic",
   "harnesses": {
-    "synthetic": {"command": ["synthetic-agent", "--print"], "login": ["SYNTHETIC_AGENT_KEY"], "agent": {"provider": "example-provider", "model": "example-model", "reasoning": "medium"}}
+    "synthetic": {"command": ["synthetic-agent", "--print"], "login": [], "agent": {"provider": "example-provider", "model": "example-model", "reasoning": "medium"}},
+    "needs-login": {"command": ["synthetic-agent", "--print"], "login": ["SYNTHETIC_AGENT_KEY"], "agent": {"provider": "example-provider", "model": "example-model", "reasoning": "medium"}}
   },
   "path": ".github/workflows/wizloop-syn-digest.yml",
   "cases": {
     "cron-check": {"workflows": {"ci.yml": "name: CI\non: push\n"}, "want": {"create": "cron-check.yml", "unmanaged": ["ci.yml"]}},
-    "no-check": {"loop": {"check": null, "params": null, "secrets": ["SYNTHETIC_AGENT_KEY"], "agent": {"provider": "example-provider", "model": "example-model", "reasoning": "medium"}}, "body": "Read the \"waiting\" messages.\nThen write a café note.\n", "want": {"create": "no-check.yml"}},
+    "no-check": {"loop": {"check": null, "params": null, "agent": {"provider": "example-provider", "model": "example-model", "reasoning": "medium"}}, "body": "Read the \"waiting\" messages.\nThen write a café note.\n", "want": {"create": "no-check.yml"}},
     "single-number-step": {"loop": {"trigger": {"cron": "5/10 9 * * *", "timezone": "UTC"}}, "want": {"create": "single-number-step.yml"}},
     "wildcard-step-or": {"loop": {"trigger": {"cron": "0 9 */10 * 1", "timezone": "UTC"}}, "want": {"create": "wildcard-step-or.yml"}},
     "utc-accepted": {"loop": {"trigger": {"cron": "15 9 * * 1-5", "timezone": "Asia/Tokyo"}}, "accept_utc": true, "want": {"create": "cron-check.yml", "differences": ["trigger.timezone: runs in UTC, not Asia/Tokyo"]}},
@@ -27,7 +28,7 @@
     "secrets-all": {"loop": {"secrets": "all"}, "want": ["actions-secrets", "secrets"]},
     "secrets-env": {"loop": {"secrets": [".env", "SYNTHETIC_AGENT_KEY"]}, "want": ["actions-secrets", "secrets"]},
     "secrets-github-prefix": {"loop": {"secrets": ["GITHUB_EXTRA", "SYNTHETIC_AGENT_KEY"]}, "want": ["actions-secrets", "secrets"]},
-    "no-login": {"loop": {"secrets": ["SYNTHETIC_TOKEN"]}, "want": ["actions-login", "secrets"]},
+    "no-login": {"starter": "harness:needs-login", "want": ["actions-login", "secrets"]},
     "check-no-shebang": {"check": "if [ -d inbox ]; then ls inbox; fi\n", "want": ["actions-check", "check.run"]},
     "expression-in-name": {"loop": {"name": "Digest ${{ github.actor }}"}, "want": ["actions-text", "name"]},
     "expression-in-body": {"body": "Summarize ${{inbox}}.\n", "loop": {"params": {"inbox": "{{ github.token }}"}}, "want": ["actions-text", "body"]},

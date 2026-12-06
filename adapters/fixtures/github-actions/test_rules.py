@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
@@ -42,13 +43,34 @@ def values(text, low, high):
     return sorted(numbers)
 
 
+def has_matching_dates(fields, across_midnight):
+    days = set(values(fields[2], *BOUNDS[2]))
+    months = set(values(fields[3], *BOUNDS[3]))
+    weekdays = set(values(fields[4], *BOUNDS[4]))
+    both_days_restricted = fields[2] != "*" and fields[4] != "*"
+
+    day = date(1999, 12, 31)
+    previous = False
+    while day < date(2400, 1, 1):
+        dom = day.day in days
+        dow = (day.weekday() + 1) % 7 in weekdays
+        selected = day.month in months and ((dom or dow) if both_days_restricted else (dom and dow))
+        if selected and (previous or not across_midnight):
+            return True
+        previous = selected
+        day += timedelta(days=1)
+    return False
+
+
 def too_frequent(fields):
     minutes = values(fields[0], *BOUNDS[0])
     hours = set(values(fields[1], *BOUNDS[1]))
-    gaps = [b - a for a, b in zip(minutes, minutes[1:])]
-    if any((h + 1) % 24 in hours for h in hours):
-        gaps.append(60 - minutes[-1] + minutes[0])
-    return any(gap < 5 for gap in gaps)
+    short_hour_boundary = 60 - minutes[-1] + minutes[0] < 5
+    short_same_date = any(b - a < 5 for a, b in zip(minutes, minutes[1:]))
+    short_same_date |= short_hour_boundary and any(h + 1 in hours for h in hours)
+    if short_same_date:
+        return has_matching_dates(fields, across_midnight=False)
+    return short_hour_boundary and {0, 23} <= hours and has_matching_dates(fields, across_midnight=True)
 
 
 def actions_cron(expression):
@@ -70,11 +92,26 @@ def text(value, field):
     return json.dumps(value, ensure_ascii=False)
 
 
+def shell_arg(value, field):
+    if re.search(r"[\x00\r\n]", value) or UNPRINTABLE.search(value):
+        raise Refusal("actions-text", field)
+    return shlex.quote(value)
+
+
+def check_interpreter(shebang):
+    if not shebang.startswith("#!") or len(shebang.encode("utf-8")) > 255 or "\r" in shebang:
+        raise Refusal("actions-check", "check.run")
+    args = re.split(r"[ \t]+", shebang[2:].strip(" \t"), maxsplit=1)
+    if not args[0].startswith("/"):
+        raise Refusal("actions-check", "check.run")
+    return args
+
+
 def fill(template, parts):
     lines = []
     for line in template.split("\n"):
         key = line.strip()
-        if key in ("<env>", "<secrets>", "<steps>"):
+        if key in ("<env>", "<steps>"):
             lines.extend(parts[key])
         else:
             lines.append(re.sub(r"<(name|cron|file|starter|timeout|command|prompt)>", lambda m: parts[m[1]], line))
@@ -111,10 +148,9 @@ def plan(rules, data, case):
         raise Refusal("actions-thread", "thread")
     if "agent" in loop and loop["agent"] != harness["agent"]:
         raise Refusal("actions-agent", "agent")
-    secrets = loop.get("secrets", [])
-    if not isinstance(secrets, list) or any(s == ".env" or s.startswith("GITHUB_") for s in secrets):
+    if loop.get("secrets", []) != []:
         raise Refusal("actions-secrets", "secrets")
-    if any(name not in secrets for name in harness["login"]):
+    if harness["login"]:
         raise Refusal("actions-login", "secrets")
     trigger = loop["trigger"]
     kind = next(iter(trigger.keys() - {"timezone"}))
@@ -131,34 +167,29 @@ def plan(rules, data, case):
     file = posixpath.normpath(case.get("file", data["file"]))
     if file.startswith(("/", "../")) or file == "..":
         raise Refusal("actions-path", "file")
-    if "check" in loop and not check.startswith("#!"):
-        raise Refusal("actions-check", "check.run")
+    interpreter = check_interpreter(check.split("\n", 1)[0]) if "check" in loop else []
     params = loop.get("params", {})
     for name, value in params.items():
         text(str(value), f"params.{name}")
     for name, value in params.items():
         body = body.replace("{{%s}}" % name, str(value))
-    command = " ".join(shlex.quote(arg) for arg in harness["command"])
-    secret_lines = [f"          {name}: ${{{{ secrets.{name} }}}}" for name in secrets]
-    agent = {"<secrets>": secret_lines, "prompt": None, "command": command}
+    command = " ".join(shell_arg(arg, "harness.command") for arg in harness["command"])
+    agent = {"prompt": text(body.rstrip("\n"), "body"), "command": command}
     steps = []
-    if "check" in loop:
-        path = posixpath.join(posixpath.dirname(file), loop["check"]["run"])
-        interpreter = check.split("\n", 1)[0][2:].strip(" ")
-        text(path + interpreter, "check.run")
+    if interpreter:
+        path = "./" + posixpath.join(posixpath.dirname(file), loop["check"]["run"])
+        command = " ".join(shell_arg(arg, "check.run") for arg in [*interpreter, path])
         used = sorted(n for n in params if re.search(r"(?<![A-Za-z0-9_])WIZLOOP_PARAM_%s(?![A-Za-z0-9_])" % n.upper(), check))
-        env = [f"          WIZLOOP_PARAM_{n.upper()}: {json.dumps(str(params[n]), ensure_ascii=False)}" for n in used]
+        env = [f"          WIZLOOP_PARAM_{n.upper()}: {text(str(params[n]), f'params.{n}')}" for n in used]
         steps.append(fill(block(rules, "The check step"), {
-            "<env>": env + secret_lines, "timeout": str(loop["check"]["timeout"]),
-            "command": interpreter + " " + shlex.quote(path)}))
+            "<env>": env, "timeout": str(loop["check"]["timeout"]), "command": command}))
         agent_template = block(rules, "The agent step after a check")
     else:
         agent_template = block(rules, "The agent step without a check")
-    agent["prompt"] = text(body.rstrip("\n"), "body")
     steps.append(fill(agent_template, agent))
     workflow = fill(block(rules, "The workflow"), {
         "name": text("%s [wizloop:%s]" % (loop["name"], loop["id"]), "name"),
-        "cron": json.dumps(cron), "file": text(file, "file"), "starter": json.dumps(starter),
+        "cron": json.dumps(cron), "file": text(file, "file"), "starter": text(starter, "starter"),
         "<steps>": "\n".join(steps).split("\n")}) + "\n"
     if case.get("read_fails"):
         raise Refusal("actions-read", "workflows")
@@ -228,7 +259,7 @@ wait
             result = self.run_generated_check(root, source)
             self.assertTrue((root / "child-started").exists())
             self.assertEqual(result.returncode, 1)
-            self.assertIn("check exited ", result.stderr)
+            self.assertTrue(result.stderr.endswith("check exited 137\n"), result.stderr)
             self.assertEqual((root / "out").read_bytes(), b"")
             self.assertEqual(sorted(p.name for p in root.glob("*-finished")), [])
 
@@ -271,16 +302,16 @@ wait
         )
 
     def test_cron_only_counts_midnight_on_adjacent_matching_dates(self):
-        schedules = {
-            "0,58 0,23 * * 1": True,        # Only Mondays.
-            "0,58 0,23 * * 1-2": False,     # Monday and Tuesday.
-            "0,58 0,23 1 1 *": True,        # Only New Year's Day.
-            "0,58 0,23 31,1 1,2 *": False,  # January 31 to February 1.
-            "0,58 0,23 31,1 1,12 *": False, # December 31 to January 1.
-            "0,58 0,23 1 * 1": False,       # A Monday next to the first of a month.
-        }
-        for cron, accepted in schedules.items():
-            with self.subTest(cron=cron):
+        schedules = (
+            ("mondays-only", "0,58 0,23 * * 1", True),
+            ("monday-to-tuesday", "0,58 0,23 * * 1-2", False),
+            ("new-years-day-only", "0,58 0,23 1 1 *", True),
+            ("end-of-month", "0,58 0,23 31,1 1,2 *", False),
+            ("end-of-year", "0,58 0,23 31,1 1,12 *", False),
+            ("weekday-or-month-day", "0,58 0,23 1 * 1", False),
+        )
+        for name, cron, accepted in schedules:
+            with self.subTest(schedule=name):
                 case = {"loop": {"trigger": {"cron": cron, "timezone": "UTC"}}}
                 if accepted:
                     try:
@@ -332,7 +363,7 @@ wait
                     harness["login"] = ["SYNTHETIC_AGENT_KEY"] if requires_login else []
                     data = {**self.data, "harnesses": {"synthetic": harness}}
                     with self.assertRaises(Refusal) as reason:
-                        plan(self.rules, data, {"loop": changes})
+                        plan(self.rules, data, {"loop": {**changes, "secrets": ["SYNTHETIC_AGENT_KEY"]}})
                     self.assertEqual(reason.exception.args, ("actions-secrets", "secrets"))
 
     def test_plan(self):
@@ -378,15 +409,14 @@ wait
             with self.subTest(workflow=path.name):
                 content = path.read_text(encoding="utf-8")
                 for line in content.split("\n"):
-                    if "${{" in line or "secrets" in line:
-                        self.assertRegex(line, r"^          ([A-Z][A-Z0-9_]*): \$\{\{ secrets\.\1 \}\}$")
+                    self.assertNotIn("${{", line)
                 self.assertEqual(re.findall(r"(?m)^ *permissions:.*\n(?: .*\n)*", content), ["permissions:\n  contents: read\n"])
                 self.assertIn("          persist-credentials: false\n", content)
                 self.assertNotIn("pull_request", content)
 
     def test_fire(self):
         content = (FIXTURES / "cron-check.yml").read_text(encoding="utf-8")
-        check_script = run_script(content, "      - id: check").replace("timeout 30 ", "timeout 1 ")
+        check_script = run_script(content, "      - id: check").replace("timeout --signal=KILL 30 ", "timeout --signal=KILL 1 ")
         agent_script = run_script(content, "      - if: steps.check.outputs.printed == 'true'")
         prompt = json.loads(re.search(r"(?m)^          WIZLOOP_PROMPT: (.*)$", content)[1])
         bash = ["bash", "--noprofile", "--norc", "-eo", "pipefail"]
