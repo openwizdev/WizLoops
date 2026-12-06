@@ -1,0 +1,62 @@
+FAIL: test_check_deadline_kills_term_handling_process_group (__main__.GitHubActionsFixtures.test_check_deadline_kills_term_handling_process_group)
+AssertionError: Lists differ: ['child-finished', 'parent-finished'] != []
+FAIL: test_check_preserves_linux_shebang_arguments (__main__.GitHubActionsFixtures.test_check_preserves_linux_shebang_arguments)
+AssertionError: b'group\nlabel\nloops/syn-digest/check.sh\n' != b"group  'label'\n./loops/syn-digest/check.sh\n"
+FAIL: test_check_refuses_unrepresentable_shebangs (__main__.GitHubActionsFixtures.test_check_refuses_unrepresentable_shebangs) (source='#!\n')
+AssertionError: Refusal not raised
+FAIL: test_check_refuses_unrepresentable_shebangs (__main__.GitHubActionsFixtures.test_check_refuses_unrepresentable_shebangs) (source='#!relative-interpreter\n')
+AssertionError: Refusal not raised
+FAIL: test_check_refuses_unrepresentable_shebangs (__main__.GitHubActionsFixtures.test_check_refuses_unrepresentable_shebangs) (source='#!/bin/sh\r\n')
+AssertionError: Refusal not raised
+FAIL: test_check_refuses_unrepresentable_shebangs (__main__.GitHubActionsFixtures.test_check_refuses_unrepresentable_shebangs) (source='#!/bin/sh xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n')
+AssertionError: Refusal not raised
+FAIL: test_cron_only_counts_midnight_on_adjacent_matching_dates (__main__.GitHubActionsFixtures.test_cron_only_counts_midnight_on_adjacent_matching_dates) (cron='0,58 0,23 * * 1')
+AssertionError: schedule should be accepted, got ('actions-cron', 'trigger.cron')
+FAIL: test_cron_only_counts_midnight_on_adjacent_matching_dates (__main__.GitHubActionsFixtures.test_cron_only_counts_midnight_on_adjacent_matching_dates) (cron='0,58 0,23 1 1 *')
+AssertionError: schedule should be accepted, got ('actions-cron', 'trigger.cron')
+FAIL: test_dynamic_expression_text_is_refused_in_both_step_layouts (__main__.GitHubActionsFixtures.test_dynamic_expression_text_is_refused_in_both_step_layouts) (field='starter', changes={})
+AssertionError: Refusal not raised
+FAIL: test_dynamic_expression_text_is_refused_in_both_step_layouts (__main__.GitHubActionsFixtures.test_dynamic_expression_text_is_refused_in_both_step_layouts) (field='harness.command', changes={})
+AssertionError: Refusal not raised
+FAIL: test_dynamic_expression_text_is_refused_in_both_step_layouts (__main__.GitHubActionsFixtures.test_dynamic_expression_text_is_refused_in_both_step_layouts) (field='starter', changes={'check': None})
+AssertionError: Refusal not raised
+FAIL: test_dynamic_expression_text_is_refused_in_both_step_layouts (__main__.GitHubActionsFixtures.test_dynamic_expression_text_is_refused_in_both_step_layouts) (field='harness.command', changes={'check': None})
+AssertionError: Refusal not raised
+FAIL: test_named_grants_fail_closed_in_both_step_layouts (__main__.GitHubActionsFixtures.test_named_grants_fail_closed_in_both_step_layouts) (changes={}, requires_login=True)
+AssertionError: Refusal not raised
+FAIL: test_named_grants_fail_closed_in_both_step_layouts (__main__.GitHubActionsFixtures.test_named_grants_fail_closed_in_both_step_layouts) (changes={}, requires_login=False)
+AssertionError: Refusal not raised
+FAIL: test_named_grants_fail_closed_in_both_step_layouts (__main__.GitHubActionsFixtures.test_named_grants_fail_closed_in_both_step_layouts) (changes={'check': None}, requires_login=True)
+AssertionError: Refusal not raised
+FAIL: test_named_grants_fail_closed_in_both_step_layouts (__main__.GitHubActionsFixtures.test_named_grants_fail_closed_in_both_step_layouts) (changes={'check': None}, requires_login=False)
+AssertionError: Refusal not raised
+FAIL: test_no_check_uses_yaml_block_for_harness_arguments (__main__.GitHubActionsFixtures.test_no_check_uses_yaml_block_for_harness_arguments)
+AssertionError: '        run: |\n' not found in 'name: "Synthetic digest [wizloop:syn-digest]"\non:\n  schedule:\n    - cron: "15 9 * * 1-5"\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n    env:\n      WIZLOOP_FILE: "loops/syn-digest.md"\n      WIZLOOP_STARTER: "harness:synthetic"\n    steps:\n      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683\n        with:\n          persist-credentials: false\n      - env:\n          WIZLOOP_PROMPT: "Summarize the messages waiting in example-inbox."\n          SYNTHETIC_AGENT_KEY: ${{ secrets.SYNTHETIC_AGENT_KEY }}\n          SYNTHETIC_TOKEN: ${{ secrets.SYNTHETIC_TOKEN }}\n        run: printf \'%s\\n\' "$WIZLOOP_PROMPT" | synthetic-agent --print \'Report: status\'\n'
+FAIL: test_secret_keys_cannot_collide_with_generated_environment (__main__.GitHubActionsFixtures.test_secret_keys_cannot_collide_with_generated_environment) (name='WIZLOOP_PROMPT', changes={})
+AssertionError: Refusal not raised
+FAIL: test_secret_keys_cannot_collide_with_generated_environment (__main__.GitHubActionsFixtures.test_secret_keys_cannot_collide_with_generated_environment) (name='WIZLOOP_PROMPT', changes={'check': None})
+AssertionError: Refusal not raised
+FAIL: test_secret_keys_cannot_collide_with_generated_environment (__main__.GitHubActionsFixtures.test_secret_keys_cannot_collide_with_generated_environment) (name='WIZLOOP_PARAM_INBOX', changes={})
+AssertionError: Refusal not raised
+FAIL: test_secret_keys_cannot_collide_with_generated_environment (__main__.GitHubActionsFixtures.test_secret_keys_cannot_collide_with_generated_environment) (name='WIZLOOP_FILE', changes={})
+AssertionError: Refusal not raised
+FAIL: test_secret_keys_cannot_collide_with_generated_environment (__main__.GitHubActionsFixtures.test_secret_keys_cannot_collide_with_generated_environment) (name='WIZLOOP_STARTER', changes={})
+AssertionError: Refusal not raised
+Ran 12 tests in 3.101s
+FAILED (failures=22)
+
+Follow-up proof from the same command (exit 1)
+FAIL: test_expands_only_placeholders_in_original_body (__main__.GitHubActionsFixtures.test_expands_only_placeholders_in_original_body) (params={'inbox': '{{status}}', 'status': 'ready'})
+AssertionError: 'Inbox: ready\nStatus: ready' != 'Inbox: {{status}}\nStatus: ready'
+FAIL: test_export (__main__.GitHubActionsFixtures.test_export) (export='missing-source')
+AssertionError: ('example.md', b'---\nid: "syn-digest"\nn[232 chars].\n') != ['actions-export', 'workflow']
+Ran 13 tests in 2.254s
+FAILED (failures=2)
+
+Shell scalar proof (exit 1)
+FAIL: test_workflow_refuses_yaml_control_bytes_in_shell_arguments (__main__.GitHubActionsFixtures.test_workflow_refuses_yaml_control_bytes_in_shell_arguments) (changes={})
+AssertionError: Refusal not raised
+FAIL: test_workflow_refuses_yaml_control_bytes_in_shell_arguments (__main__.GitHubActionsFixtures.test_workflow_refuses_yaml_control_bytes_in_shell_arguments) (changes={'check': None})
+AssertionError: Refusal not raised
+Ran 1 test in 0.002s
+FAILED (failures=2)
