@@ -41,6 +41,7 @@
   },
   "export": {
     "exact": {"workflow": "cron-check.yml", "want": "example.md"},
+    "missing-source": {"workflow": "cron-check.yml", "edit": ["loops/syn-digest.md", "loops/missing.md"], "want": ["actions-export", "workflow"]},
     "hand-edited": {"workflow": "cron-check.yml", "edit": ["contents: read", "contents: write"], "want": ["actions-export", "workflow"]}
   },
   "fire": {

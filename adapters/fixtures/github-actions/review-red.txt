@@ -44,3 +44,11 @@ FAIL: test_secret_keys_cannot_collide_with_generated_environment (__main__.GitHu
 AssertionError: Refusal not raised
 Ran 12 tests in 3.101s
 FAILED (failures=22)
+
+Follow-up proof from the same command (exit 1)
+FAIL: test_expands_only_placeholders_in_original_body (__main__.GitHubActionsFixtures.test_expands_only_placeholders_in_original_body) (params={'inbox': '{{status}}', 'status': 'ready'})
+AssertionError: 'Inbox: ready\nStatus: ready' != 'Inbox: {{status}}\nStatus: ready'
+FAIL: test_export (__main__.GitHubActionsFixtures.test_export) (export='missing-source')
+AssertionError: ('example.md', b'---\nid: "syn-digest"\nn[232 chars].\n') != ['actions-export', 'workflow']
+Ran 13 tests in 2.254s
+FAILED (failures=2)

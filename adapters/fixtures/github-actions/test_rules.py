@@ -390,6 +390,16 @@ wait
         self.assertEqual(codes - {"actions-export"}, set(refusal_fields) - {"actions-export"})
         self.assertEqual(used, {p.name for p in FIXTURES.glob("*.yml")})
 
+    def test_expands_only_placeholders_in_original_body(self):
+        for params in ({"inbox": "{{status}}", "status": "ready"}, {"status": "ready", "inbox": "{{status}}"}):
+            with self.subTest(params=params):
+                workflow = plan(self.rules, self.data, {
+                    "body": "Inbox: {{inbox}}\nStatus: {{status}}\n",
+                    "loop": {"params": params},
+                })["create"]
+                prompt = json.loads(re.search(r"(?m)^          WIZLOOP_PROMPT: (.*)$", workflow)[1])
+                self.assertEqual(prompt, "Inbox: {{status}}\nStatus: ready")
+
     def test_export(self):
         for name, case in self.data["export"].items():
             with self.subTest(export=name):
@@ -398,10 +408,14 @@ wait
                     content = content.replace(*case["edit"])
                 env = dict(re.findall(r"(?m)^      (WIZLOOP_FILE|WIZLOOP_STARTER): (.*)$", content))
                 found = {"file": json.loads(env["WIZLOOP_FILE"]), "starter": json.loads(env["WIZLOOP_STARTER"])}
-                loop, _ = loop_parts((FIXTURES / "example.md").read_text(encoding="utf-8"))
+                source = FIXTURES / "example.md"
+                loop, _ = loop_parts(source.read_text(encoding="utf-8"))
                 again = plan(self.rules, self.data, {**found, "accept_utc": loop["trigger"]["timezone"] != "UTC"})
-                got = case["want"] if "create" in again and again["create"] == content else ["actions-export", "workflow"]
-                self.assertEqual(got, case["want"])
+                got = (source.name, source.read_bytes()) if again.get("create") == content else ["actions-export", "workflow"]
+                want = case["want"]
+                if isinstance(want, str):
+                    want = (want, (FIXTURES / want).read_bytes())
+                self.assertEqual(got, want)
         self.assertIn("| `actions-export` | `workflow` |", self.rules)
 
     def test_no_secret_value_or_extra_permission(self):
