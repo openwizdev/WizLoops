@@ -9,3 +9,4 @@ echo "check: no private identifiers"
 python3 -I ci/validate.py
 sh ci/test-validate.sh
 sh ci/test-comment-check.sh
+python3 -I tools/egress-audit/test_audit.py
