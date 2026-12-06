@@ -171,8 +171,8 @@ def plan(rules, data, case):
     params = loop.get("params", {})
     for name, value in params.items():
         text(str(value), f"params.{name}")
-    for name, value in params.items():
-        body = body.replace("{{%s}}" % name, str(value))
+    body = re.sub(r"\{\{([a-z][a-z0-9_]*)\}\}",
+                  lambda match: str(params[match[1]]) if match[1] in params else match[0], body)
     command = " ".join(shell_arg(arg, "harness.command") for arg in harness["command"])
     agent = {"prompt": text(body.rstrip("\n"), "body"), "command": command}
     steps = []
@@ -401,6 +401,7 @@ wait
                 self.assertEqual(prompt, "Inbox: {{status}}\nStatus: ready")
 
     def test_export(self):
+        sources = {self.data["file"]: FIXTURES / "example.md"}
         for name, case in self.data["export"].items():
             with self.subTest(export=name):
                 content = (FIXTURES / case["workflow"]).read_text(encoding="utf-8")
@@ -408,10 +409,17 @@ wait
                     content = content.replace(*case["edit"])
                 env = dict(re.findall(r"(?m)^      (WIZLOOP_FILE|WIZLOOP_STARTER): (.*)$", content))
                 found = {"file": json.loads(env["WIZLOOP_FILE"]), "starter": json.loads(env["WIZLOOP_STARTER"])}
-                source = FIXTURES / "example.md"
-                loop, _ = loop_parts(source.read_text(encoding="utf-8"))
-                again = plan(self.rules, self.data, {**found, "accept_utc": loop["trigger"]["timezone"] != "UTC"})
-                got = (source.name, source.read_bytes()) if again.get("create") == content else ["actions-export", "workflow"]
+                source = sources.get(found["file"])
+                got = ["actions-export", "workflow"]
+                if source is not None:
+                    source_bytes = source.read_bytes()
+                    loop, body = loop_parts(source_bytes.decode("utf-8"))
+                    source_data = {**self.data, "loop": loop, "body": body}
+                    again = plan(self.rules, source_data, {
+                        **found, "accept_utc": loop["trigger"]["timezone"] != "UTC",
+                    })
+                    if again.get("create") == content:
+                        got = (source.name, source_bytes)
                 want = case["want"]
                 if isinstance(want, str):
                     want = (want, (FIXTURES / want).read_bytes())

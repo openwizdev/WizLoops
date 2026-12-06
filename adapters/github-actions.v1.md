@@ -204,10 +204,11 @@ its line feed (`actions-check`).
           printf '%s\n' "$WIZLOOP_PROMPT" | <command>
 ```
 
-`<prompt>` is the body with each `{{name}}` replaced by its param's value
-and its final line feeds removed, as one JSON string. `<command>` is the harness
-row's headless command, each
-argument quoted as one POSIX shell argument and joined with one space.
+`<prompt>` is the body with each original `{{name}}` replaced by its
+param's value in one pass, without expanding text from a param, then its
+final line feeds removed. Write it as one JSON string. `<command>` is the
+harness row's headless command, each argument quoted as one POSIX shell
+argument and joined with one space.
 
 ## What a run costs and what its status means
 
