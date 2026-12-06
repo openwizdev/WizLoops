@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import re
@@ -7,6 +8,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 HERE = Path(__file__).resolve().parent
@@ -27,14 +30,28 @@ def write_fake_cli(directory, name, body):
 
 def run_eval(env_extra, *args):
     env = dict(os.environ)
+    env.pop("AEO_GEMINI_FREE_TIER_HOME", None)
     env.update(env_extra)
     return subprocess.run(
-        [sys.executable, "-I", str(RUN_SCRIPT), *args],
+        [sys.executable, "-IB", str(RUN_SCRIPT), *args],
         env=env,
         capture_output=True,
         text=True,
         timeout=60,
     )
+
+
+def make_gemini_profile(directory, auth_type="oauth-personal"):
+    home = Path(directory) / "gemini-profile"
+    config = home / ".gemini"
+    config.mkdir(parents=True)
+    (config / "settings.json").write_text(
+        json.dumps({"security": {"auth": {"selectedType": auth_type}}}), encoding="utf-8"
+    )
+    (config / "oauth_creds.json").write_text(
+        '{"refresh_token": "synthetic-oauth-token"}', encoding="utf-8"
+    )
+    return home
 
 
 class AeoEvalRunnerTests(unittest.TestCase):
@@ -70,6 +87,8 @@ class AeoEvalRunnerTests(unittest.TestCase):
                 tmp,
                 "fake-codex",
                 f"""import json, os, sys
+if sys.argv[1:3] != ["--search", "exec"] or "--search" in sys.argv[3:]:
+    sys.exit("global search flag is outside the global options")
 with open({str(cwd_log)!r}, "a", encoding="utf-8") as log:
     log.write(os.getcwd() + "\\n")
 data = json.load(open({str(fixtures_file)!r}, encoding="utf-8"))
@@ -84,6 +103,11 @@ else:
                 tmp,
                 "fake-claude",
                 f"""import json, sys
+args = sys.argv[1:]
+tools = args.index("--allowedTools")
+end = args.index("--") if "--" in args else len(args)
+if end != tools + 2 or not any("Answer the following question" in arg for arg in args[:tools] + args[end + 1:]):
+    sys.exit("question consumed as an allowed tool")
 data = json.load(open({str(fixtures_file)!r}, encoding="utf-8"))
 rec = data["good"]
 print(json.dumps({{"result": rec["answer"], "citations": rec["citations"]}}))
@@ -102,6 +126,7 @@ print(json.dumps({{"response": data["empty"]["answer"], "citations": []}}))
                 {
                     "WIZLOOP_PARAM_OUTPUT_DIR": str(out_dir),
                     "WIZLOOP_PARAM_CARD_FILE": str(card_file),
+                    "AEO_GEMINI_FREE_TIER_HOME": str(make_gemini_profile(tmp)),
                 },
                 "--chatgpt-cmd",
                 fake_codex,
@@ -121,18 +146,31 @@ print(json.dumps({{"response": data["empty"]["answer"], "citations": []}}))
             self.assertEqual(report["run_at"], "2026-11-28T06:15:00Z")
             self.assertEqual(set(report["engines"]), ENGINES)
 
-            chatgpt = report["engines"]["chatgpt"]
-            self.assertEqual(chatgpt["status"], "ran")
-            self.assertIsNone(chatgpt["reason"])
-            self.assertEqual(set(chatgpt["results"]), {q["id"] for q in self.queries})
-            self.assertAlmostEqual(chatgpt["rates"]["brand"], 1 / 9)
-            self.assertAlmostEqual(chatgpt["rates"]["category"], 1 / 15)
-            self.assertAlmostEqual(chatgpt["rates"]["compare"], 1 / 6)
+            with self.subTest(engine="chatgpt"):
+                chatgpt = report["engines"]["chatgpt"]
+                self.assertEqual(chatgpt["status"], "ran", chatgpt["reason"])
+                self.assertIsNone(chatgpt["reason"])
+                self.assertEqual(set(chatgpt["results"]), {q["id"] for q in self.queries})
+                self.assertAlmostEqual(chatgpt["rates"]["brand"], 1 / 9)
+                self.assertAlmostEqual(chatgpt["rates"]["category"], 1 / 15)
+                self.assertAlmostEqual(chatgpt["rates"]["compare"], 1 / 6)
 
-            claude = report["engines"]["claude"]
-            self.assertEqual(claude["status"], "ran")
-            self.assertIsNone(claude["reason"])
-            self.assertEqual(claude["rates"], {"brand": 1.0, "category": 1.0, "compare": 1.0})
+                cwds = cwd_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(len(cwds), 30)
+                self.assertEqual(len(set(cwds)), 30)
+
+                recordings = list((out_dir / "recordings").glob("*.json"))
+                self.assertEqual(len(recordings), 1)
+                saved = json.loads(recordings[0].read_text(encoding="utf-8"))
+                self.assertEqual(len(saved["chatgpt"]), 30)
+                self.assertIn("answer", saved["chatgpt"]["q01"])
+                self.assertIn("citations", saved["chatgpt"]["q01"])
+
+            with self.subTest(engine="claude"):
+                claude = report["engines"]["claude"]
+                self.assertEqual(claude["status"], "ran", claude["reason"])
+                self.assertIsNone(claude["reason"])
+                self.assertEqual(claude["rates"], {"brand": 1.0, "category": 1.0, "compare": 1.0})
 
             gemini = report["engines"]["gemini"]
             self.assertEqual(gemini["status"], "ran")
@@ -145,17 +183,6 @@ print(json.dumps({{"response": data["empty"]["answer"], "citations": []}}))
                 self.assertEqual(entry["reason"], APPROVAL_REASON)
                 self.assertIsNone(entry["results"])
                 self.assertIsNone(entry["rates"])
-
-            cwds = cwd_log.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(len(cwds), 30)
-            self.assertEqual(len(set(cwds)), 30)
-
-            recordings = list((out_dir / "recordings").glob("*.json"))
-            self.assertEqual(len(recordings), 1)
-            saved = json.loads(recordings[0].read_text(encoding="utf-8"))
-            self.assertEqual(len(saved["chatgpt"]), 30)
-            self.assertIn("answer", saved["chatgpt"]["q01"])
-            self.assertIn("citations", saved["chatgpt"]["q01"])
 
             card_lines = card_file.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(card_lines), 1)
@@ -197,6 +224,7 @@ print("OpenWiz is open source software for running fleets of coding agents: http
                 {
                     "WIZLOOP_PARAM_OUTPUT_DIR": str(out_dir),
                     "WIZLOOP_PARAM_CARD_FILE": str(card_file),
+                    "AEO_GEMINI_FREE_TIER_HOME": str(make_gemini_profile(tmp)),
                 },
                 "--chatgpt-cmd",
                 partial_fail,
@@ -226,6 +254,181 @@ print("OpenWiz is open source software for running fleets of coding agents: http
             self.assertIn("chatgpt not run", card_lines[0])
             self.assertIn("claude not run", card_lines[0])
             self.assertIn("gemini not run", card_lines[0])
+
+    def test_invalid_engine_output_records_a_terminal_reason(self):
+        structured = {
+            "gemini": (
+                '{"error": {"message": "synthetic search unavailable"}}',
+                '{"response": "synthetic answer", "error": {"message": "synthetic failure"}}',
+                '{"citations": []}',
+                '{"response": null}',
+                '[]',
+                'broken JSON',
+            ),
+            "claude": (
+                '{"result": "synthetic failure", "is_error": true}',
+                '{"result": "synthetic answer", "error": "synthetic failure"}',
+                '{"text": "wrong answer field"}',
+                '{"result": 42}',
+                '{"result": "  "}',
+                '',
+            ),
+            "chatgpt": ('', '{"error": "synthetic failure"}'),
+        }
+        for engine, outputs in structured.items():
+            for stdout in outputs:
+                with self.subTest(engine=engine, stdout=stdout), tempfile.TemporaryDirectory() as tmp:
+                    home = make_gemini_profile(tmp)
+                    out = Path(tmp) / "out"
+                    fake = write_fake_cli(tmp, "fake-output", f"print({stdout!r})\n")
+                    commands = {name: str(Path(tmp) / "missing") for name in structured}
+                    commands[engine] = fake
+                    proc = run_eval(
+                        {"AEO_GEMINI_FREE_TIER_HOME": str(home)},
+                        "--output-dir", str(out),
+                        "--chatgpt-cmd", commands["chatgpt"],
+                        "--claude-cmd", commands["claude"],
+                        "--gemini-cmd", commands["gemini"],
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    entry = json.loads((out / "latest.json").read_text())["engines"][engine]
+                    self.assertEqual(entry["status"], "not run")
+                    self.assertIn("Query q01", entry["reason"])
+                    self.assertNotIn("synthetic", entry["reason"])
+                    self.assertIsNone(entry["results"])
+                    self.assertIsNone(entry["rates"])
+                    self.assertIn(f"{engine} not run", (out / "card.txt").read_text())
+
+    def test_shared_deadline_records_interrupted_and_unattempted_engines(self):
+        spec = importlib.util.spec_from_file_location("aeo_eval_run", RUN_SCRIPT)
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        for interrupted in ("between queries", "during query"):
+            with self.subTest(interrupted=interrupted), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "out"
+                out.mkdir()
+                unrelated = out / "keep.txt"
+                unrelated.write_text("unrelated report")
+                card = Path(tmp) / "card.txt"
+                fake = write_fake_cli(tmp, "fake-search", 'print("synthetic answer")\n')
+                clock = SimpleNamespace(now=100)
+                timeouts = []
+                real_run = subprocess.run
+
+                def run_query(*args, **kwargs):
+                    timeouts.append(kwargs["timeout"])
+                    if interrupted == "during query" and kwargs["timeout"] == 10:
+                        clock.now = 970
+                        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+                    result = real_run(*args, **kwargs)
+                    clock.now = 970 if interrupted == "between queries" else 960
+                    return result
+
+                with patch.object(runner, "time", SimpleNamespace(monotonic=lambda: clock.now), create=True):
+                    with patch.object(runner.subprocess, "run", side_effect=run_query):
+                        status = runner.main([
+                            "--output-dir", str(out), "--card-file", str(card),
+                            "--chatgpt-cmd", fake, "--claude-cmd", fake, "--gemini-cmd", fake,
+                            "--run-at", "2026-11-29T06:15:00Z",
+                        ])
+                self.assertEqual(status, 0)
+                report = json.loads((out / "latest.json").read_text())
+                for engine in ("chatgpt", "claude", "gemini"):
+                    entry = report["engines"][engine]
+                    self.assertEqual(entry["status"], "not run")
+                    self.assertIn("deadline", entry["reason"])
+                    self.assertIsNone(entry["results"])
+                    self.assertIsNone(entry["rates"])
+                    self.assertIn(f"{engine} not run", card.read_text())
+                recordings = json.loads((out / "recordings" / "2026-11-29T061500Z.json").read_text())
+                self.assertEqual(list(recordings["chatgpt"]), ["q01"])
+                self.assertEqual(len(card.read_text().splitlines()), 1)
+                self.assertEqual(unrelated.read_text(), "unrelated report")
+                self.assertEqual(timeouts, [90] if interrupted == "between queries" else [90, 10])
+
+    def test_gemini_refuses_missing_or_metered_profile_before_launch(self):
+        for profile in ("missing", "gemini-api-key", "vertex-ai", "no credentials", "ADC credentials"):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "out"
+                marker = Path(tmp) / "gemini-launched"
+                fake = write_fake_cli(
+                    tmp, "fake-gemini",
+                    f"""from pathlib import Path
+Path({str(marker)!r}).touch()
+print('{{"response": "synthetic answer"}}')
+""",
+                )
+                env = {"GEMINI_API_KEY": "synthetic-metered-key"}
+                if profile != "missing":
+                    auth_type = "oauth-personal" if profile.endswith("credentials") else profile
+                    home = make_gemini_profile(tmp, auth_type)
+                    env["AEO_GEMINI_FREE_TIER_HOME"] = str(home)
+                    credentials = home / ".gemini" / "oauth_creds.json"
+                    if profile == "no credentials":
+                        credentials.unlink()
+                    if profile == "ADC credentials":
+                        credentials.write_text('{"type": "authorized_user", "refresh_token": "synthetic"}')
+                missing = str(Path(tmp) / "missing")
+                proc = run_eval(
+                    env, "--output-dir", str(out), "--chatgpt-cmd", missing,
+                    "--claude-cmd", missing, "--gemini-cmd", fake,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertFalse(marker.exists(), "Gemini launched without a free-tier profile")
+                entry = json.loads((out / "latest.json").read_text())["engines"]["gemini"]
+                self.assertEqual(entry["status"], "not run")
+                self.assertIn("free-tier", entry["reason"])
+
+    def test_gemini_uses_isolated_oauth_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            profile = make_gemini_profile(tmp)
+            (profile / ".gemini" / ".env").write_text("GOOGLE_API_KEY=synthetic-dotenv-key")
+            fake = write_fake_cli(
+                tmp, "fake-gemini",
+                """import json, os, sys
+from pathlib import Path
+home_value = os.environ.get("HOME", "")
+settings_value = os.environ.get("GEMINI_CLI_SYSTEM_SETTINGS_PATH", "")
+if any(key in os.environ for key in (
+    "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT",
+)):
+    sys.exit("metered configuration inherited")
+home = Path(home_value)
+if not home_value or os.environ.get("GEMINI_CLI_HOME") != home_value:
+    sys.exit("Gemini did not receive an isolated home")
+if (home / ".gemini" / ".env").exists() or (home / ".env").read_text():
+    sys.exit("host dotenv was copied")
+auth = json.loads(Path(settings_value).read_text())["security"]["auth"]
+if auth["enforcedType"] != "oauth-personal":
+    sys.exit("personal OAuth was not enforced")
+credentials = json.loads((home / ".gemini" / "oauth_creds.json").read_text())
+if credentials.get("refresh_token") != "synthetic-oauth-token":
+    sys.exit("personal OAuth credential was not available")
+print('{"response": ""}')
+""",
+            )
+            missing = str(Path(tmp) / "missing")
+            proc = run_eval(
+                {
+                    "AEO_GEMINI_FREE_TIER_HOME": str(profile),
+                    "GEMINI_API_KEY": "synthetic-gemini-key",
+                    "GOOGLE_API_KEY": "synthetic-google-key",
+                    "GOOGLE_APPLICATION_CREDENTIALS": "synthetic-adc-file",
+                    "GOOGLE_GENAI_USE_VERTEXAI": "true",
+                    "GOOGLE_CLOUD_PROJECT": "synthetic-billing-project",
+                    "GEMINI_CLI_HOME": str(profile),
+                    "GEMINI_CLI_SYSTEM_SETTINGS_PATH": str(profile / ".gemini" / "settings.json"),
+                },
+                "--output-dir", str(out), "--chatgpt-cmd", missing,
+                "--claude-cmd", missing, "--gemini-cmd", fake,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            entry = json.loads((out / "latest.json").read_text())["engines"]["gemini"]
+            self.assertEqual(entry["status"], "ran", entry["reason"])
+            self.assertEqual(entry["rates"], {"brand": 0.0, "category": 0.0, "compare": 0.0})
+            self.assertEqual((profile / ".gemini" / ".env").read_text(), "GOOGLE_API_KEY=synthetic-dotenv-key")
 
     def test_second_run_reports_rate_deltas_against_previous_run(self):
         with tempfile.TemporaryDirectory() as tmp:
