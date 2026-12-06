@@ -6,6 +6,7 @@ file in the [format](../format/loop.v1.md).
 
 | id | What it does |
 | --- | --- |
+| [`aeo-eval`](aeo-eval.md) | Scores the 30 answer-engine queries daily and writes the JSON report and hourly-card line |
 | [`docs-truth`](docs-truth.md) | Files one issue per missing docs command, path, or contract and closes resolved issues |
 | `fleet-check` | Wakes a fleet's manager only when its spec has something due |
 | [`github-events`](github-events.md) | Opt-in ten-minute polling for one spec using the GE1 fallback, with a separate 30-minute safety net |
