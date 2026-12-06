@@ -245,6 +245,15 @@ class GitHubActionsFixtures(unittest.TestCase):
         self.assertEqual(run_script(workflow, "      - env:"),
                          """printf '%s\\n' "$WIZLOOP_PROMPT" | synthetic-agent --print 'Report: status'\n""")
 
+    def test_workflow_refuses_yaml_control_bytes_in_shell_arguments(self):
+        harness = self.data["harnesses"]["synthetic"]
+        for changes in ({}, {"check": None}):
+            with self.subTest(changes=changes):
+                harness["command"] = ["synthetic-agent", "label\x01"]
+                with self.assertRaises(Refusal) as reason:
+                    plan(self.rules, self.data, {"loop": changes})
+                self.assertEqual(reason.exception.args, ("actions-text", "harness.command"))
+
     def test_check_deadline_kills_term_handling_process_group(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

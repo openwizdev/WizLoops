@@ -52,3 +52,11 @@ FAIL: test_export (__main__.GitHubActionsFixtures.test_export) (export='missing-
 AssertionError: ('example.md', b'---\nid: "syn-digest"\nn[232 chars].\n') != ['actions-export', 'workflow']
 Ran 13 tests in 2.254s
 FAILED (failures=2)
+
+Shell scalar proof (exit 1)
+FAIL: test_workflow_refuses_yaml_control_bytes_in_shell_arguments (__main__.GitHubActionsFixtures.test_workflow_refuses_yaml_control_bytes_in_shell_arguments) (changes={})
+AssertionError: Refusal not raised
+FAIL: test_workflow_refuses_yaml_control_bytes_in_shell_arguments (__main__.GitHubActionsFixtures.test_workflow_refuses_yaml_control_bytes_in_shell_arguments) (changes={'check': None})
+AssertionError: Refusal not raised
+Ran 1 test in 0.002s
+FAILED (failures=2)
