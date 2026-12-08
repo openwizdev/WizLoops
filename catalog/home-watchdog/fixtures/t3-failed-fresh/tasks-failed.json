@@ -1,0 +1,6 @@
+{
+  "tasks": [
+    {"id": "task-triage-sweep", "lastRunStatus": "failed"},
+    {"id": "task-gh-hook", "lastRunStatus": "failed"}
+  ]
+}
