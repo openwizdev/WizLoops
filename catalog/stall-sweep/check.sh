@@ -1,7 +1,9 @@
 #!/bin/sh
 set -u
 repo=$WIZLOOP_PARAM_REPO
-prs=$(timeout 40 gh pr list -R "$repo" --state open --limit 1001 \
+stop_before_the_loops_60s_limit=
+command -v timeout > /dev/null 2>&1 && stop_before_the_loops_60s_limit='timeout 40'
+prs=$($stop_before_the_loops_60s_limit gh pr list -R "$repo" --state open --limit 1001 \
   --json number,isDraft,updatedAt,mergeable,reviewDecision,statusCheckRollup) || {
   printf 'stall-sweep: could not list pull requests in %s\n' "$repo" >&2
   exit 2
