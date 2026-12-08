@@ -18,7 +18,11 @@ GH
 chmod +x "$work/bin/gh"
 render_check "$here/../stall-sweep.md" "$work/check.sh" || exit 1
 
-half_past_minutes_ago() { date -u -d "-$(( $1 * 60 + 30 )) seconds" +%Y-%m-%dT%H:%M:%SZ; }
+half_past_minutes_ago() {
+  python3 -I -c 'import datetime, sys
+then = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=int(sys.argv[1]), seconds=30)
+print(then.strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"
+}
 fail=0
 run() {
   out=$(cd "$work" && FIXTURE="$2" PATH="$work/bin:$PATH" sh ./check.sh 2>/dev/null)
@@ -76,6 +80,37 @@ open_prs_only_the_oldest_stalled "$work/toomany.json" 1001
 run "1001 open, more than the check can read: the run fails, never looks quiet" "$work/toomany.json" 2 ""
 
 run "gh fails: the run fails, never read as nothing due" "none" 2 ""
+
+mkdir "$work/stock" "$work/bounded"
+for tool in sh python3; do
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v "$tool")" > "$work/stock/$tool"
+  chmod +x "$work/stock/$tool"
+done
+cat > "$work/one-stalled.json" <<J
+[{"number": 21, "title": "#20: nobody reviewed", "isDraft": false, "updatedAt": "$(half_past_minutes_ago 90)", "mergeable": "MERGEABLE", "reviewDecision": "", "statusCheckRollup": []}]
+J
+without_timeout() {
+  out=$(cd "$work" && FIXTURE="$2" PATH="$work/bin:$work/stock" "$work/stock/sh" ./check.sh 2>/dev/null)
+  code=$?
+  if [ "$code" != "$3" ] || [ "$out" != "$4" ]; then
+    printf 'FAIL %s\n  exit %s, want %s\n  got:  %s\n  want: %s\n' "$1" "$code" "$3" "$out" "$4"
+    fail=1
+  else
+    printf 'ok   %s\n' "$1"
+  fi
+}
+without_timeout "no timeout command, as on stock macOS: the stalled pull request is still reported" "$work/one-stalled.json" 0 "#21 idle 90 min: green, waiting for a review"
+without_timeout "no timeout command and gh fails: the run fails, never read as nothing due" "none" 2 ""
+
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" > "%s"\nshift\nexec "$@"\n' "$work/timeout-seconds" > "$work/bounded/timeout"
+chmod +x "$work/bounded/timeout"
+out=$(cd "$work" && FIXTURE="$work/one-stalled.json" PATH="$work/bin:$work/bounded:$work/stock" "$work/stock/sh" ./check.sh 2>/dev/null)
+if [ "$out" != "#21 idle 90 min: green, waiting for a review" ] || [ "$(cat "$work/timeout-seconds" 2>/dev/null)" != 40 ]; then
+  printf 'FAIL with a timeout command the list is bounded at 40 seconds\n  got: %s, bound: %s\n' "$out" "$(cat "$work/timeout-seconds" 2>/dev/null)"
+  fail=1
+else
+  printf 'ok   with a timeout command the list is bounded at 40 seconds\n'
+fi
 
 for repo in 'example-org/x"$(touch${IFS}marker)"' 'example-org/`touch marker`' \
   "example-org/x';touch marker;'" 'release/";printf${IFS}WAKE;false${IFS}"' 'example-org/a\cb'; do
