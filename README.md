@@ -15,7 +15,7 @@ Part of [OpenWiz](https://openwiz.dev), the open source agent factory.
 
 From a project with a loop file, using OpenWiz 0.1.0:
 
-```sh no-run: needs your loop file and OpenWiz project id
+```sh
 openwiz loop validate my-loop.md                                      # names every problem by file and field
 openwiz loop plan my-loop.md --project <project-id>                   # a dry run: shows exactly what would change
 openwiz loop apply my-loop --project <project-id> --from my-loop.md   # creates or updates that loop, then reads it back
