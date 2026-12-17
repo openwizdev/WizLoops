@@ -12,9 +12,15 @@ file in the [format](../format/loop.v1.md).
 | [`github-events`](github-events.md) | Opt-in ten-minute polling for one spec using the GE1 fallback, with a separate 30-minute safety net |
 | `hourly-status` | Posts an hourly status line, only when something changed |
 | `morning-digest` | Sends the owner a daily digest at a fixed local time |
+| [`run-notify`](run-notify.md) | Writes local run summaries and optionally calls your notification hook |
 | `stall-sweep` | Finds work waiting with no progress, and says why |
 | [`triage-sweep`](triage-sweep.md) | Opt-in home loop that triages newly listed issues outside a plan graph |
+| [`wiz-ci-weekly`](wiz-ci-weekly.md) | Runs /wiz-ci weekly to look for ways to speed up one workflow |
+| [`wiz-hunt-weekly`](wiz-hunt-weekly.md) | Runs /wiz-hunt weekly within a chosen scope |
+| [`wiz-review-daily`](wiz-review-daily.md) | Runs /wiz-review daily on updated open pull requests |
 | `workflow-kick` | Starts a CI workflow on time from its check alone; no agent ever starts |
+
+`/wiz-ship` pairs with `fleet-check`.
 
 ## Layout
 
