@@ -10,6 +10,8 @@ cd "$work"
 export PATH="$work:$PATH"
 cat > date <<'EOF'
 #!/bin/sh
+[ "$*" = "-u +%Y-%m-%dT%H:%M:%SZ" ] || exit 3
+[ "${NOW-}" != signal ] || kill -TERM "$$"
 printf "%s\n" "${NOW:-2025-01-06T00:00:00Z}"
 EOF
 chmod +x date
@@ -40,9 +42,13 @@ wake 2025-01-05T23:59:59Z
 echo 'ok catches: lost retry or wrong cutoff on an overdue run'
 
 echo keep >"$parent/broken"
-code=0
-./check.sh >out 2>err || code=$?
-[ "$code" -eq 2 ] && [ ! -s out ] && [ -s err ] || exit 1
+fails() {
+  code=0
+  ./check.sh >out 2>err || code=$?
+  [ "$code" -eq 2 ] && [ ! -s out ] || exit 1
+}
+fails
+[ -s err ]
 [ "$(cat "$parent/broken")" = keep ]
 rm "$parent/broken"
 wake 2025-01-05T23:59:59Z
@@ -54,3 +60,14 @@ render_check "$loop" check.sh '{"repo":"-x/$(touch injected)"}'
 wake first
 [ ! -e injected ]
 echo 'ok catches: parameter execution or shared repository state'
+
+NOW=signal fails
+for bad in '{"scope":""}' '{"repo":""}' '{"max_agents":0}'; do
+  render_check "$loop" check.sh "$bad"
+  fails
+done
+render_check "$loop" check.sh '{"max_agents":1}'
+NOW=2025-01-05T00:00:00Z fails
+./check.sh >out
+[ ! -s out ]
+echo 'ok catches: a clock failure or invalid input mistaken for a quiet wake'
