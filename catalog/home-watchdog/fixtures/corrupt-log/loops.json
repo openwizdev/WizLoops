@@ -1,0 +1,14 @@
+{
+  "schema": "openwiz.home.v1",
+  "loops": {
+    "triage-sweep": {
+      "task_id": "task-triage-sweep",
+      "schedule": {
+        "type": "interval",
+        "everyMs": 900000
+      },
+      "path": "loops/triage-sweep.md",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    }
+  }
+}

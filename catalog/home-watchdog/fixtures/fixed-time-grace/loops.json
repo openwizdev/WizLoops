@@ -1,0 +1,26 @@
+{
+  "schema": "openwiz.home.v1",
+  "loops": {
+    "morning-digest": {
+      "task_id": "task-morning-digest",
+      "schedule": {
+        "type": "fixed_time",
+        "timeOfDay": "09:00",
+        "weekdays": [3],
+        "timeZone": "UTC"
+      },
+      "path": "loops/morning-digest.md",
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    "on-time-digest": {
+      "task_id": "task-on-time-digest",
+      "schedule": {
+        "type": "fixed_time",
+        "timeOfDay": "09:00",
+        "timeZone": "UTC"
+      },
+      "path": "loops/on-time-digest.md",
+      "sha256": "6666666666666666666666666666666666666666666666666666666666666666"
+    }
+  }
+}
