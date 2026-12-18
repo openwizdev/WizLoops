@@ -1,0 +1,145 @@
+{
+  "schema": "openwiz.receipt.v1",
+  "kind": "receipt",
+  "as_of": "2030-01-14T10:00:00Z",
+  "repository": "example-org/example-repo",
+  "spec": 412,
+  "coverage": {
+    "state": "complete",
+    "gaps": []
+  },
+  "window": {
+    "started_at": "2030-01-14T09:00:00Z",
+    "last_record_at": "2030-01-14T09:59:00Z",
+    "open": true
+  },
+  "agents": [
+    {
+      "ticket": 413,
+      "role": "builder",
+      "purpose": "build #413 secret title leak guard",
+      "harness": "Claude Code",
+      "model": "Opus 5.5 Medium",
+      "skills": ["build-ticket@0.5.0"],
+      "started_at": "2030-01-14T09:00:00Z",
+      "last_step_at": "2030-01-14T09:30:00Z",
+      "elapsed_seconds": 1800,
+      "state": "working",
+      "outcome": "building",
+      "pull_request": null,
+      "spend": {
+        "state": "unmetered",
+        "credits": null,
+        "tokens": null,
+        "reason": "not merged yet"
+      }
+    },
+    {
+      "ticket": 414,
+      "role": "builder",
+      "purpose": "build #414",
+      "harness": "Claude Code",
+      "model": "Opus 5.5 Medium",
+      "skills": ["build-ticket@0.5.0"],
+      "started_at": "2030-01-14T09:05:00Z",
+      "last_step_at": "2030-01-14T09:40:00Z",
+      "elapsed_seconds": 2100,
+      "state": "done",
+      "outcome": "in_review",
+      "pull_request": 422,
+      "spend": {
+        "state": "unmetered",
+        "credits": null,
+        "tokens": null,
+        "reason": "not merged yet"
+      }
+    },
+    {
+      "ticket": 414,
+      "role": "reviewer",
+      "purpose": "review PR #422",
+      "harness": "Codex",
+      "model": "Sol 6.2 Medium",
+      "skills": ["review-ticket@0.7.0"],
+      "started_at": "2030-01-14T09:41:00Z",
+      "last_step_at": "2030-01-14T09:59:00Z",
+      "elapsed_seconds": 1080,
+      "state": "working",
+      "outcome": "reviewing",
+      "pull_request": 422,
+      "spend": {
+        "state": "unmetered",
+        "credits": null,
+        "tokens": null,
+        "reason": "not merged yet"
+      }
+    },
+    {
+      "ticket": 415,
+      "role": "builder",
+      "purpose": "build #415",
+      "harness": "Codex",
+      "model": "Sol 6.2 Medium",
+      "skills": ["build-ticket@0.5.0"],
+      "started_at": "2030-01-14T09:10:00Z",
+      "last_step_at": "2030-01-14T09:50:00Z",
+      "elapsed_seconds": 2400,
+      "state": "asking",
+      "outcome": "building",
+      "pull_request": null,
+      "spend": {
+        "state": "unmetered",
+        "credits": null,
+        "tokens": null,
+        "reason": "not merged yet"
+      }
+    }
+  ],
+  "tickets": [
+    {
+      "ticket": 413,
+      "outcome": "building",
+      "reason": null,
+      "pull_request": null,
+      "cost": {
+        "state": "unmetered",
+        "credits": null,
+        "tokens": null,
+        "reason": "not merged yet"
+      }
+    },
+    {
+      "ticket": 414,
+      "outcome": "in_review",
+      "reason": null,
+      "pull_request": 422,
+      "cost": {
+        "state": "unmetered",
+        "credits": null,
+        "tokens": null,
+        "reason": "not merged yet"
+      }
+    },
+    {
+      "ticket": 415,
+      "outcome": "building",
+      "reason": null,
+      "pull_request": null,
+      "cost": {
+        "state": "unmetered",
+        "credits": null,
+        "tokens": null,
+        "reason": "not merged yet"
+      }
+    }
+  ],
+  "quota": [],
+  "proof": {
+    "duplicate_starts": {"state": "known", "value": 0, "known_count": 3, "total_count": 3, "reason": null},
+    "unapproved_agents": {"state": "known", "value": 0, "known_count": 4, "total_count": 4, "reason": null},
+    "caught_before_merge": {"state": "known", "value": 0, "known_count": 3, "total_count": 3, "reason": null},
+    "left_running": {"state": "known", "value": 0, "known_count": 0, "total_count": 0, "reason": null},
+    "refused_starts": {"state": "known", "value": 0, "known_count": 3, "total_count": 3, "reason": null},
+    "orchestration_wakes": {"state": "unknown", "value": null, "known_count": 0, "total_count": 0, "reason": "the fleet's own check-ins are not recorded one by one"}
+  }
+}
