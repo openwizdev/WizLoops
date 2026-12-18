@@ -4,6 +4,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 exec python3 -I - "$here" <<'PY'
 import json
 import os
+import resource
+import types
+from unittest import mock
 from pathlib import Path
 import shutil
 import stat
@@ -322,6 +325,230 @@ class RunNotifyTests(unittest.TestCase):
             self.assertEqual(res.stdout, "")
             self.assertFalse((self.tmp / "pwn").exists(), "catches: shell injection via param")
 
+
+    def load_check_module(self):
+        source = CHECK.read_text(encoding="utf-8")
+        marker = "exec python3 -I - <<'PY'\n"
+        self.assertIn(marker, source)
+        body = source.split(marker, 1)[1].rsplit("\nPY", 1)[0]
+        mod = types.ModuleType("run_notify_check")
+        exec(compile(body, str(CHECK), "exec"), mod.__dict__)
+        return mod
+
+    def test_r2_hook_timeout_hard_stops_term_ignoring_hook_and_child(self):
+        sdir = self.tmp / "r2-term-ignore"
+        sdir.mkdir()
+        started = sdir / "started"
+        late = sdir / "late"
+        child_pid_file = sdir / "child.pid"
+        hook = sdir / "ignore-term.sh"
+        hook.write_text(
+            "#!/bin/sh\n"
+            "trap '' TERM\n"
+            f"echo started > '{started}'\n"
+            f"(trap '' TERM; sleep 60) &\n"
+            f"echo $! > '{child_pid_file}'\n"
+            "sleep 12\n"
+            f"echo late > '{late}'\n",
+            encoding="utf-8",
+        )
+        hook.chmod(0o700)
+        sfeed = sdir / "feed" / "summary.jsonl"
+        script = self.render("example-org/example-repo", 412, sfeed, hook)
+        t0 = time.monotonic()
+        res = self.run_check(script, FIXTURES / "receipt-initial.json")
+        elapsed = time.monotonic() - t0
+        self.assertEqual(res.returncode, 2, "catches: TERM-ignoring hook not timed out")
+        self.assertEqual(res.stdout, "", "catches: TERM-ignoring hook printed to stdout")
+        self.assertIn("timed out", res.stderr)
+        self.assertTrue(started.is_file(), "catches: TERM-ignoring hook never started")
+        self.assertFalse(late.exists(), "catches: TERM-ignoring hook ran work past 10s deadline")
+        self.assertLess(elapsed, 11.5, f"catches: hard kill missed 10s deadline ({elapsed:.2f}s)")
+        child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+        for _ in range(20):
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        with self.assertRaises(ProcessLookupError, msg="catches: child of TERM-ignoring hook survived hard kill"):
+            os.kill(child_pid, 0)
+
+    def test_r3_partial_write_mid_commit_crash_and_concurrent_writers(self):
+        base_feed = self.tmp / "r3-ref" / "summary.jsonl"
+        ref_script = self.render("example-org/example-repo", 412, base_feed, "")
+        self.assertEqual(self.run_check(ref_script, FIXTURES / "receipt-initial.json").returncode, 0)
+        want_bytes = base_feed.read_bytes()
+
+        fsize_dir = self.tmp / "r3-fsize"
+        fsize_feed = fsize_dir / "summary.jsonl"
+        script = self.render("example-org/example-repo", 412, fsize_feed, "")
+        env = {
+            "HOME": str(self.home),
+            "PATH": f"{self.bin_dir}:/usr/bin:/bin",
+            "FAKE_OPENWIZ_FIXTURE": str(FIXTURES / "receipt-initial.json"),
+            "FAKE_OPENWIZ_MODE": "ok",
+            "FAKE_OPENWIZ_ARGS": str(self.tmp / "openwiz-args"),
+        }
+        def cap_fsize():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (100, 100))
+        res_short = subprocess.run(["dash", str(script)], env=env, preexec_fn=cap_fsize, capture_output=True, text=True)
+        self.assertEqual(res_short.returncode, 2, "catches: short write under RLIMIT_FSIZE accepted")
+        self.assertEqual(res_short.stdout, "")
+        res_retry = self.run_check(script, FIXTURES / "receipt-initial.json")
+        self.assertEqual(res_retry.returncode, 0, f"catches: retry after short write failed: {res_retry.stderr}")
+        self.assertEqual(
+            fsize_feed.read_bytes(),
+            want_bytes,
+            "catches: short write left truncated prefix before retried batch",
+        )
+
+        crash_dir = self.tmp / "r3-crash"
+        crash_feed = crash_dir / "summary.jsonl"
+        mod = self.load_check_module()
+        orig_save = mod.save_snapshot
+        def boom(*args, **kwargs):
+            mod.fail("simulated crash between append and snapshot")
+        check_env = {
+            "HOME": str(self.home),
+            "PATH": f"{self.bin_dir}:/usr/bin:/bin",
+            "FAKE_OPENWIZ_FIXTURE": str(FIXTURES / "receipt-initial.json"),
+            "FAKE_OPENWIZ_MODE": "ok",
+            "WIZLOOP_PARAM_REPO": "example-org/example-repo",
+            "WIZLOOP_PARAM_SPEC": "412",
+            "WIZLOOP_PARAM_FEED": str(crash_feed),
+            "WIZLOOP_PARAM_HOOK": "",
+        }
+        with mock.patch.dict(os.environ, check_env, clear=True), mock.patch.object(mod, "save_snapshot", boom):
+            with self.assertRaises(SystemExit) as cm:
+                mod.main()
+            self.assertEqual(cm.exception.code, 2)
+        with mock.patch.dict(os.environ, check_env, clear=True), mock.patch.object(mod, "save_snapshot", orig_save):
+            mod.main()
+        self.assertEqual(
+            crash_feed.read_bytes(),
+            want_bytes,
+            "catches: retry after failure between append and snapshot duplicated batch",
+        )
+
+        conc_dir = self.tmp / "r3-concurrent"
+        conc_feed = conc_dir / "summary.jsonl"
+        cscript = self.render("example-org/example-repo", 412, conc_feed, "")
+        p1 = subprocess.Popen(["dash", str(cscript)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        p2 = subprocess.Popen(["dash", str(cscript)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        o1, e1 = p1.communicate(timeout=15)
+        o2, e2 = p2.communicate(timeout=15)
+        self.assertEqual((p1.returncode, p2.returncode), (0, 0), (e1, e2))
+        self.assertEqual((o1, o2), ("", ""))
+        self.assertEqual(
+            conc_feed.read_bytes(),
+            want_bytes,
+            "catches: concurrent writers interleaved or duplicated feed lines",
+        )
+
+    def test_r4_quiet_run_validates_and_resecures_existing_feed_and_dir(self):
+        qdir = self.tmp / "r4-quiet"
+        qfeed = qdir / "summary.jsonl"
+        script = self.render("example-org/example-repo", 412, qfeed, self.hook)
+        self.assertEqual(self.run_check(script, FIXTURES / "receipt-initial.json").returncode, 0)
+        before = qfeed.read_bytes()
+        snap_file = next(p for p in qdir.iterdir() if p.name.endswith(".snapshot.json"))
+        qdir.chmod(0o755)
+        qfeed.chmod(0o644)
+        snap_file.chmod(0o644)
+        res = self.run_check(script, FIXTURES / "receipt-initial.json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout, "")
+        self.assertEqual(qfeed.read_bytes(), before, "catches: quiet run modified feed bytes")
+        self.assertEqual((self.home / "hook-count").read_text(encoding="utf-8").strip(), "1", "catches: quiet run invoked hook")
+        self.assertEqual(stat.S_IMODE(os.stat(qdir).st_mode), 0o700, "catches: quiet run left feed dir world-readable")
+        self.assertEqual(stat.S_IMODE(os.stat(qfeed).st_mode), 0o600, "catches: quiet run left feed file world-readable")
+        self.assertEqual(stat.S_IMODE(os.stat(snap_file).st_mode), 0o600, "catches: quiet run left snapshot world-readable")
+
+        other = self.tmp / "r4-other.jsonl"
+        other.write_bytes(before)
+        qfeed.unlink()
+        qfeed.symlink_to(other)
+        res_sym = self.run_check(script, FIXTURES / "receipt-initial.json")
+        self.assertEqual(res_sym.returncode, 2, "catches: quiet run ignored symlink feed replacement")
+        self.assertEqual(res_sym.stdout, "")
+
+    def test_r5_snapshot_rejects_invalid_keys_states_and_extra_fields(self):
+        sdir = self.tmp / "r5-snap"
+        sfeed = sdir / "summary.jsonl"
+        script = self.render("example-org/example-repo", 412, sfeed, self.hook)
+        self.assertEqual(self.run_check(script, FIXTURES / "receipt-initial.json").returncode, 0)
+        before_feed = sfeed.read_bytes()
+        snap_file = next(p for p in sdir.iterdir() if p.name.endswith(".snapshot.json"))
+        good_snap = json.loads(snap_file.read_text(encoding="utf-8"))
+        bad_snaps = [
+            ("bogus-agent-state", {**good_snap, "facts": {**good_snap["facts"], "413:agent": "bogus"}}),
+            ("cross-kind-cost-state", {**good_snap, "facts": {**good_snap["facts"], "413:cost": "working"}}),
+            ("zero-ticket-key", {**good_snap, "facts": {**good_snap["facts"], "0:agent": "working"}}),
+            ("unknown-kind-key", {**good_snap, "facts": {**good_snap["facts"], "413:bogus": "working"}}),
+            ("bad-key-format", {**good_snap, "facts": {**good_snap["facts"], "notakey": "done"}}),
+            ("extra-top-key", {**good_snap, "extra": 1}),
+            ("bool-spec", {**good_snap, "spec": True}),
+        ]
+        for label, payload in bad_snaps:
+            with self.subTest(case=label):
+                snap_file.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+                res = self.run_check(script, FIXTURES / "receipt-initial.json")
+                self.assertEqual(res.returncode, 2, f"catches: invalid snapshot ({label}) accepted")
+                self.assertEqual(res.stdout, "")
+                self.assertEqual(sfeed.read_bytes(), before_feed, f"catches: invalid snapshot ({label}) grew feed")
+                self.assertEqual((self.home / "hook-count").read_text(encoding="utf-8").strip(), "1")
+
+    def test_r6_hook_rejects_shared_writable_dir_and_pins_validated_fd_across_swap(self):
+        for mode_label, dir_mode in (("world-dir", 0o777), ("group-dir", 0o770)):
+            with self.subTest(case=mode_label):
+                wdir = self.tmp / f"r6-{mode_label}"
+                wdir.mkdir()
+                wdir.chmod(dir_mode)
+                marker = wdir / "ran"
+                whook = wdir / "hook.sh"
+                whook.write_text(f"#!/bin/sh\necho ran > '{marker}'\n", encoding="utf-8")
+                whook.chmod(0o700)
+                wfeed = self.tmp / f"r6-{mode_label}-feed" / "summary.jsonl"
+                script = self.render("example-org/example-repo", 412, wfeed, whook)
+                res = self.run_check(script, FIXTURES / "receipt-initial.json")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(res.stdout, "")
+                self.assertFalse(marker.exists(), f"catches: hook in {mode_label} executed")
+                rows = [json.loads(line) for line in wfeed.read_text(encoding="utf-8").splitlines()]
+                refused = [r for r in rows if r["kind"] == "notify-refused"]
+                self.assertEqual(len(refused), 1, f"catches: missing notify-refused for {mode_label}")
+                self.assertEqual((refused[0]["ticket"], refused[0]["state"]), (0, "unsafe-dir"))
+
+        swap_dir = self.tmp / "r6-swap"
+        swap_dir.mkdir(mode=0o700)
+        swap_hook = swap_dir / "hook.sh"
+        orig_marker = swap_dir / "orig-ran"
+        att_marker = swap_dir / "attacker-ran"
+        swap_hook.write_text(f"#!/bin/sh\necho orig > '{orig_marker}'\n", encoding="utf-8")
+        swap_hook.chmod(0o700)
+        swap_feed = swap_dir / "feed" / "summary.jsonl"
+        mod = self.load_check_module()
+        orig_save = mod.save_snapshot
+        def swap_during_save(*args, **kwargs):
+            orig_save(*args, **kwargs)
+            swap_hook.unlink()
+            swap_hook.write_text(f"#!/bin/sh\necho attacker > '{att_marker}'\n", encoding="utf-8")
+            swap_hook.chmod(0o700)
+        check_env = {
+            "HOME": str(self.home),
+            "PATH": f"{self.bin_dir}:/usr/bin:/bin",
+            "FAKE_OPENWIZ_FIXTURE": str(FIXTURES / "receipt-initial.json"),
+            "FAKE_OPENWIZ_MODE": "ok",
+            "WIZLOOP_PARAM_REPO": "example-org/example-repo",
+            "WIZLOOP_PARAM_SPEC": "412",
+            "WIZLOOP_PARAM_FEED": str(swap_feed),
+            "WIZLOOP_PARAM_HOOK": str(swap_hook),
+        }
+        with mock.patch.dict(os.environ, check_env, clear=True), mock.patch.object(mod, "save_snapshot", swap_during_save):
+            mod.main()
+        self.assertFalse(att_marker.exists(), "catches: replaced hook pathname executed after validation")
+        self.assertTrue(orig_marker.is_file(), "catches: validated hook fd did not execute")
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(RunNotifyTests)
