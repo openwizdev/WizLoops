@@ -36,16 +36,23 @@ titles, bodies, free-text reasons, file paths, or secrets.
 | `review` | `reviewing`, `approved`, `caught`, `changes_requested`, `given_up`, `stopped`, `unknown` | Latest `reviewer` agent row `outcome` per ticket (or ticket `in_review`/`changes_requested` before a reviewer row exists) |
 | `cost` | `metered`, `unmetered` | Ticket `cost.state` |
 | `merged` | `merged` | Emitted when ticket `outcome` is `merged` |
-| `notify-refused` | `not-absolute`, `missing`, `not-regular`, `wrong-owner`, `group-writable`, `world-writable`, `not-executable` | Hook guard refusal (`ticket: 0`) |
+| `notify-refused` | `not-absolute`, `missing`, `not-regular`, `wrong-owner`, `group-writable`, `world-writable`, `not-executable`, `unsafe-dir` | Hook guard refusal (`ticket: 0`) |
 
 ## Feed, snapshot, and failure safety
 
-- `feed` must be an absolute path without `..` segments. Its folder is kept at
-  mode `0700` and the file at mode `0600`, opened with `O_NOFOLLOW` and
-  verified as a user-owned regular file before appending and calling `fsync`.
-- The last snapshot is stored beside `feed` as a `0600` regular file keyed by
-  `(feed filename, repo, spec)` and updated atomically via temporary file,
-  `fsync`, and rename only after `feed` is synced.
+- `feed` must be an absolute path without `..` segments. Writers serialize on
+  an exclusive `0600` lock file beside `feed`. On every run (including quiet
+  polls with no changed facts), its folder is kept at mode `0700` and any
+  existing `feed` and snapshot are verified as user-owned regular files (via
+  `O_NOFOLLOW`) and tightened to `0600`.
+- Before appending a batch, `check.sh` records the last committed byte offset
+  in a `0600` commit marker beside `feed`, writes and `fsync`s `feed`,
+  atomically replaces the `0600` snapshot (keyed by `(feed filename, repo,
+  spec)`), and clears the commit marker. Any retry after a short write or a
+  crash between append and snapshot replacement truncates `feed` back to the
+  committed offset first so retries produce one intact batch.
+- Snapshot files are validated strictly for exact keys, positive integer
+  ticket IDs, known kinds, and closed-list states.
 - A run with no changed facts appends nothing to `feed` and runs no hook.
 - A failed `openwiz receipt` call, malformed JSON, incomplete receipt coverage
   (`coverage.state != "complete"`), mismatched repository or spec, duplicate
@@ -68,6 +75,8 @@ validates `hook` before execution:
 3. Owned by the current user (`wrong-owner`).
 4. Not world-writable (`world-writable`) and not group-writable (`group-writable`).
 5. Executable by the owner (`not-executable`).
+6. Ancestor directories are root- or user-owned, not non-user symlinks, and
+   not group- or world-writable without the sticky bit (`unsafe-dir`).
 
 If any guard fails, `hook` is never executed; one `notify-refused` line is
 appended to `feed` beside the batch, stdout stays empty, and the check exits `0`.
@@ -79,10 +88,14 @@ lines on stdin via:
 env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 timeout 10 <hook>
 ```
 
-No `GH_TOKEN`, `GITHUB_TOKEN`, `*_API_KEY`, or `WIZLOOP_PARAM_*` environment
-variable is passed to `hook`. Hook stdout and stderr are discarded so the loop
-stays quiet. A hook timeout (`10s`) terminates the hook's process group and
-exits `2` after the feed and snapshot have already been saved.
+On Linux, `check.sh` keeps the validated `O_NOFOLLOW` descriptor open across
+feed and snapshot persistence and dispatches `/proc/self/fd/<fd>` so a
+pathname swap cannot substitute another file. No `GH_TOKEN`, `GITHUB_TOKEN`,
+`*_API_KEY`, or `WIZLOOP_PARAM_*` environment variable is passed to `hook`.
+Hook stdout and stderr are discarded so the loop stays quiet. At `10s`,
+`check.sh` hard-stops (`SIGKILL`) the hook's entire process group (even if
+`SIGTERM` is trapped) and exits `2` after the feed and snapshot have already
+been saved.
 
 ## User-owned hook recipes
 

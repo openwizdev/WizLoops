@@ -327,6 +327,7 @@ class RunNotifyTests(unittest.TestCase):
 
 
     def load_check_module(self):
+        self.require_files()
         source = CHECK.read_text(encoding="utf-8")
         marker = "exec python3 -I - <<'PY'\n"
         self.assertIn(marker, source)
