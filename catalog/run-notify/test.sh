@@ -447,6 +447,306 @@ class RunNotifyTests(unittest.TestCase):
             "catches: concurrent writers interleaved or duplicated feed lines",
         )
 
+    def make_spec_fixture(self, src_name, spec, ticket_offset):
+        doc = json.loads((FIXTURES / src_name).read_text(encoding="utf-8"))
+        doc["spec"] = spec
+        for row in doc["tickets"]:
+            row["ticket"] += ticket_offset
+        for row in doc["agents"]:
+            row["ticket"] += ticket_offset
+        out = self.tmp / f"spec-{spec}-{src_name}"
+        out.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+        return out
+
+    def direct_env(self, repo, spec, feed, hook, fixture):
+        return {
+            "HOME": str(self.home),
+            "PATH": f"{self.bin_dir}:/usr/bin:/bin",
+            "FAKE_OPENWIZ_FIXTURE": str(fixture),
+            "FAKE_OPENWIZ_MODE": "ok",
+            "WIZLOOP_PARAM_REPO": repo,
+            "WIZLOOP_PARAM_SPEC": str(spec),
+            "WIZLOOP_PARAM_FEED": str(feed),
+            "WIZLOOP_PARAM_HOOK": str(hook),
+        }
+
+    def run_direct(self, repo, spec, feed, hook, fixture):
+        self.require_files()
+        env = self.direct_env(repo, spec, feed, hook, fixture)
+        return subprocess.run(["sh", str(CHECK)], env=env, capture_output=True, text=True)
+
+    def test_r3_post_snapshot_crash_retains_committed_batch_without_replay(self):
+        self.require_files()
+        ref_feed = self.tmp / "r3-post-ref" / "summary.jsonl"
+        ref_script = self.render("example-org/example-repo", 412, ref_feed, "")
+        self.assertEqual(self.run_check(ref_script, FIXTURES / "receipt-initial.json").returncode, 0)
+        want_initial = ref_feed.read_bytes()
+        self.assertEqual(len(want_initial), 1087)
+        self.assertEqual(self.run_check(ref_script, FIXTURES / "receipt-updated.json").returncode, 0)
+        want_both = ref_feed.read_bytes()
+        self.assertGreater(len(want_both), len(want_initial))
+
+        ref_bad_feed = self.tmp / "r3-post-ref-bad" / "summary.jsonl"
+        ref_bad_script = self.render("example-org/example-repo", 412, ref_bad_feed, "relative/hook.sh")
+        self.assertEqual(self.run_check(ref_bad_script, FIXTURES / "receipt-initial.json").returncode, 0)
+        want_refused = ref_bad_feed.read_bytes()
+
+        def stop_clear(*args, **kwargs):
+            raise SystemExit(2)
+
+        with self.subTest(case="initial-empty-hook"):
+            cdir = self.tmp / "r3-post-init"
+            cfeed = cdir / "summary.jsonl"
+            mod = self.load_check_module()
+            env = self.direct_env("example-org/example-repo", 412, cfeed, "", FIXTURES / "receipt-initial.json")
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(mod, "clear_commit_marker", stop_clear):
+                with self.assertRaises(SystemExit) as cm:
+                    mod.main()
+                self.assertEqual(cm.exception.code, 2)
+            self.assertEqual(cfeed.read_bytes(), want_initial)
+            self.assertTrue((cdir / ".summary.jsonl.commit.json").is_file())
+            for attempt in (1, 2):
+                res = self.run_direct("example-org/example-repo", 412, cfeed, "", FIXTURES / "receipt-initial.json")
+                self.assertEqual(res.returncode, 0, f"catches: post-snapshot recovery failed on run {attempt}: {res.stderr}")
+                self.assertEqual(res.stdout, "")
+                self.assertEqual(
+                    cfeed.read_bytes(),
+                    want_initial,
+                    f"catches: recovery truncated committed batch after snapshot replace (run {attempt})",
+                )
+            self.assertFalse((cdir / ".summary.jsonl.commit.json").exists(), "catches: commit marker left after recovery")
+
+        with self.subTest(case="update-gen-2"):
+            cdir = self.tmp / "r3-post-upd"
+            cfeed = cdir / "summary.jsonl"
+            res0 = self.run_direct("example-org/example-repo", 412, cfeed, "", FIXTURES / "receipt-initial.json")
+            self.assertEqual(res0.returncode, 0, res0.stderr)
+            self.assertEqual(cfeed.read_bytes(), want_initial)
+            mod = self.load_check_module()
+            env = self.direct_env("example-org/example-repo", 412, cfeed, "", FIXTURES / "receipt-updated.json")
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(mod, "clear_commit_marker", stop_clear):
+                with self.assertRaises(SystemExit) as cm:
+                    mod.main()
+                self.assertEqual(cm.exception.code, 2)
+            self.assertEqual(cfeed.read_bytes(), want_both)
+            for attempt in (1, 2):
+                res = self.run_direct("example-org/example-repo", 412, cfeed, "", FIXTURES / "receipt-updated.json")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(res.stdout, "")
+                self.assertEqual(
+                    cfeed.read_bytes(),
+                    want_both,
+                    f"catches: recovery truncated second committed batch after snapshot replace (run {attempt})",
+                )
+            self.assertFalse((cdir / ".summary.jsonl.commit.json").exists())
+
+        with self.subTest(case="notify-refused-path"):
+            cdir = self.tmp / "r3-post-refused"
+            cfeed = cdir / "summary.jsonl"
+            mod = self.load_check_module()
+            env = self.direct_env("example-org/example-repo", 412, cfeed, "relative/hook.sh", FIXTURES / "receipt-initial.json")
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(mod, "clear_commit_marker", stop_clear):
+                with self.assertRaises(SystemExit) as cm:
+                    mod.main()
+                self.assertEqual(cm.exception.code, 2)
+            self.assertEqual(cfeed.read_bytes(), want_refused)
+            for attempt in (1, 2):
+                res = self.run_direct("example-org/example-repo", 412, cfeed, "relative/hook.sh", FIXTURES / "receipt-initial.json")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(res.stdout, "")
+                self.assertEqual(
+                    cfeed.read_bytes(),
+                    want_refused,
+                    f"catches: recovery truncated committed notify-refused batch after snapshot replace (run {attempt})",
+                )
+            self.assertFalse((cdir / ".summary.jsonl.commit.json").exists())
+
+    def test_r3_shared_feed_dual_specs_interrupted_both_sides_of_snapshot(self):
+        self.require_files()
+        a_init = FIXTURES / "receipt-initial.json"
+        a_upd = FIXTURES / "receipt-updated.json"
+        b_init = self.make_spec_fixture("receipt-initial.json", 500, 100)
+        b_upd = self.make_spec_fixture("receipt-updated.json", 500, 100)
+
+        ref_a = self.tmp / "r3-shared-ref-a" / "summary.jsonl"
+        self.assertEqual(self.run_direct("example-org/example-repo", 412, ref_a, "", a_init).returncode, 0)
+        batch_a1 = ref_a.read_bytes()
+        self.assertEqual(self.run_direct("example-org/example-repo", 412, ref_a, "", a_upd).returncode, 0)
+        batch_a2 = ref_a.read_bytes()[len(batch_a1):]
+
+        ref_b = self.tmp / "r3-shared-ref-b" / "summary.jsonl"
+        self.assertEqual(self.run_direct("example-org/example-repo", 500, ref_b, "", b_init).returncode, 0)
+        batch_b1 = ref_b.read_bytes()
+        self.assertEqual(self.run_direct("example-org/example-repo", 500, ref_b, "", b_upd).returncode, 0)
+        batch_b2 = ref_b.read_bytes()[len(batch_b1):]
+
+        def stop_clear(*args, **kwargs):
+            raise SystemExit(2)
+
+        with self.subTest(case="pre-replacement-crash-before-other-spec"):
+            sdir = self.tmp / "r3-shared-pre"
+            sfeed = sdir / "summary.jsonl"
+            self.assertEqual(self.run_direct("example-org/example-repo", 500, sfeed, "", b_init).returncode, 0)
+            self.assertEqual(sfeed.read_bytes(), batch_b1)
+
+            mod = self.load_check_module()
+            orig_replace = os.replace
+            def fail_snap_replace(src, dst):
+                if str(dst).endswith(".snapshot.json"):
+                    raise OSError("simulated crash before snapshot replace")
+                return orig_replace(src, dst)
+            env_a1 = self.direct_env("example-org/example-repo", 412, sfeed, "", a_init)
+            with mock.patch.dict(os.environ, env_a1, clear=True), mock.patch.object(mod.os, "replace", fail_snap_replace):
+                with self.assertRaises(SystemExit) as cm:
+                    mod.main()
+                self.assertEqual(cm.exception.code, 2)
+            self.assertTrue((sdir / ".summary.jsonl.commit.json").is_file())
+
+            res_b2 = self.run_direct("example-org/example-repo", 500, sfeed, "", b_upd)
+            self.assertEqual(res_b2.returncode, 0, res_b2.stderr)
+            self.assertEqual(res_b2.stdout, "")
+            self.assertEqual(
+                sfeed.read_bytes(),
+                batch_b1 + batch_b2,
+                "catches: pre-replacement rollback on shared feed failed to preserve other-spec rows or left uncommitted tail",
+            )
+
+            res_a1 = self.run_direct("example-org/example-repo", 412, sfeed, "", a_init)
+            self.assertEqual(res_a1.returncode, 0, res_a1.stderr)
+            self.assertEqual(res_a1.stdout, "")
+            self.assertEqual(
+                sfeed.read_bytes(),
+                batch_b1 + batch_b2 + batch_a1,
+                "catches: retried spec after pre-replacement rollback duplicated or lost rows on shared feed",
+            )
+            self.assertEqual(self.run_direct("example-org/example-repo", 412, sfeed, "", a_init).returncode, 0)
+            self.assertEqual(self.run_direct("example-org/example-repo", 500, sfeed, "", b_upd).returncode, 0)
+            self.assertEqual(sfeed.read_bytes(), batch_b1 + batch_b2 + batch_a1)
+
+        with self.subTest(case="post-replacement-crash-before-other-spec"):
+            sdir = self.tmp / "r3-shared-post"
+            sfeed = sdir / "summary.jsonl"
+            self.assertEqual(self.run_direct("example-org/example-repo", 500, sfeed, "", b_init).returncode, 0)
+            self.assertEqual(sfeed.read_bytes(), batch_b1)
+
+            mod = self.load_check_module()
+            env_a1 = self.direct_env("example-org/example-repo", 412, sfeed, "", a_init)
+            with mock.patch.dict(os.environ, env_a1, clear=True), mock.patch.object(mod, "clear_commit_marker", stop_clear):
+                with self.assertRaises(SystemExit) as cm:
+                    mod.main()
+                self.assertEqual(cm.exception.code, 2)
+            self.assertEqual(sfeed.read_bytes(), batch_b1 + batch_a1)
+            self.assertTrue((sdir / ".summary.jsonl.commit.json").is_file())
+
+            res_b2 = self.run_direct("example-org/example-repo", 500, sfeed, "", b_upd)
+            self.assertEqual(res_b2.returncode, 0, res_b2.stderr)
+            self.assertEqual(res_b2.stdout, "")
+            self.assertEqual(
+                sfeed.read_bytes(),
+                batch_b1 + batch_a1 + batch_b2,
+                "catches: other spec on shared feed truncated already-snapshotted batch of first spec",
+            )
+            self.assertFalse((sdir / ".summary.jsonl.commit.json").exists())
+
+            res_a1_again = self.run_direct("example-org/example-repo", 412, sfeed, "", a_init)
+            self.assertEqual(res_a1_again.returncode, 0, res_a1_again.stderr)
+            self.assertEqual(sfeed.read_bytes(), batch_b1 + batch_a1 + batch_b2, "catches: committed batch replayed on shared feed")
+
+            env_a2 = self.direct_env("example-org/example-repo", 412, sfeed, "", a_upd)
+            with mock.patch.dict(os.environ, env_a2, clear=True), mock.patch.object(mod, "clear_commit_marker", stop_clear):
+                with self.assertRaises(SystemExit) as cm:
+                    mod.main()
+                self.assertEqual(cm.exception.code, 2)
+            self.assertEqual(sfeed.read_bytes(), batch_b1 + batch_a1 + batch_b2 + batch_a2)
+
+            res_b_quiet = self.run_direct("example-org/example-repo", 500, sfeed, "", b_upd)
+            self.assertEqual(res_b_quiet.returncode, 0, res_b_quiet.stderr)
+            self.assertEqual(
+                sfeed.read_bytes(),
+                batch_b1 + batch_a1 + batch_b2 + batch_a2,
+                "catches: quiet other-spec poll truncated second committed batch on shared feed",
+            )
+            res_a2_again = self.run_direct("example-org/example-repo", 412, sfeed, "", a_upd)
+            self.assertEqual(res_a2_again.returncode, 0, res_a2_again.stderr)
+            self.assertEqual(sfeed.read_bytes(), batch_b1 + batch_a1 + batch_b2 + batch_a2)
+
+        with self.subTest(case="short-write-on-shared-feed-preserves-other-spec"):
+            sdir = self.tmp / "r3-shared-fsize"
+            sfeed = sdir / "summary.jsonl"
+            self.assertEqual(self.run_direct("example-org/example-repo", 500, sfeed, "", b_init).returncode, 0)
+            self.assertEqual(sfeed.read_bytes(), batch_b1)
+            limit = len(batch_b1) + 100
+            def cap_shared():
+                resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+            env_a1 = self.direct_env("example-org/example-repo", 412, sfeed, "", a_init)
+            res_short = subprocess.run(["sh", str(CHECK)], env=env_a1, preexec_fn=cap_shared, capture_output=True, text=True)
+            self.assertEqual(res_short.returncode, 2, "catches: short write on shared feed accepted")
+            self.assertEqual(res_short.stdout, "")
+            self.assertEqual(sfeed.read_bytes(), batch_b1, "catches: short write on shared feed corrupted other-spec rows")
+            res_retry = self.run_direct("example-org/example-repo", 412, sfeed, "", a_init)
+            self.assertEqual(res_retry.returncode, 0, res_retry.stderr)
+            self.assertEqual(sfeed.read_bytes(), batch_b1 + batch_a1, "catches: retry after shared-feed short write dropped or duplicated rows")
+
+        with self.subTest(case="fail-closed-inconsistent-committed-feed-and-stale-gen"):
+            sdir = self.tmp / "r3-shared-tamper"
+            sfeed = sdir / "summary.jsonl"
+            mod = self.load_check_module()
+            env_a1 = self.direct_env("example-org/example-repo", 412, sfeed, "", a_init)
+            with mock.patch.dict(os.environ, env_a1, clear=True), mock.patch.object(mod, "clear_commit_marker", stop_clear):
+                with self.assertRaises(SystemExit) as cm:
+                    mod.main()
+                self.assertEqual(cm.exception.code, 2)
+            saved_feed = sfeed.read_bytes()
+            cpath = sdir / ".summary.jsonl.commit.json"
+            saved_marker = cpath.read_text(encoding="utf-8")
+
+            sfeed.write_bytes(saved_feed[:-10])
+            res_trunc = self.run_direct("example-org/example-repo", 412, sfeed, "", a_init)
+            self.assertEqual(res_trunc.returncode, 2, "catches: truncated committed feed silently accepted or wiped")
+            self.assertEqual(res_trunc.stdout, "")
+            self.assertEqual(sfeed.read_bytes(), saved_feed[:-10], "catches: failed recovery modified truncated committed feed")
+
+            sfeed.write_bytes(saved_feed)
+            marker_doc = json.loads(saved_marker)
+            marker_doc["gen"] = 9
+            cpath.write_text(json.dumps(marker_doc) + "\n", encoding="utf-8")
+            res_stale = self.run_direct("example-org/example-repo", 412, sfeed, "", a_init)
+            self.assertEqual(res_stale.returncode, 2, "catches: mismatched commit marker generation silently accepted")
+            self.assertEqual(res_stale.stdout, "")
+            self.assertEqual(sfeed.read_bytes(), saved_feed, "catches: failed generation check truncated feed")
+
+            cpath.write_text(saved_marker, encoding="utf-8")
+            snap_file = next(p for p in sdir.iterdir() if p.name.endswith(".snapshot.json"))
+            saved_snap = snap_file.read_text(encoding="utf-8")
+            snap_file.write_text("{corrupt", encoding="utf-8")
+            res_corrupt = self.run_direct("example-org/example-repo", 412, sfeed, "", a_init)
+            self.assertEqual(res_corrupt.returncode, 2, "catches: corrupt snapshot during recovery silently truncated feed")
+            self.assertEqual(res_corrupt.stdout, "")
+            self.assertEqual(sfeed.read_bytes(), saved_feed, "catches: corrupt snapshot during recovery modified feed")
+
+            snap_file.write_text(saved_snap, encoding="utf-8")
+            res_ok = self.run_direct("example-org/example-repo", 412, sfeed, "", a_init)
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+            self.assertEqual(sfeed.read_bytes(), saved_feed)
+
+        with self.subTest(case="concurrent-dual-specs-on-shared-feed"):
+            sdir = self.tmp / "r3-shared-conc"
+            sfeed = sdir / "summary.jsonl"
+            env_a = self.direct_env("example-org/example-repo", 412, sfeed, "", a_init)
+            env_b = self.direct_env("example-org/example-repo", 500, sfeed, "", b_init)
+            p1 = subprocess.Popen(["sh", str(CHECK)], env=env_a, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            p2 = subprocess.Popen(["sh", str(CHECK)], env=env_b, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            o1, e1 = p1.communicate(timeout=15)
+            o2, e2 = p2.communicate(timeout=15)
+            self.assertEqual((p1.returncode, p2.returncode), (0, 0), (e1, e2))
+            self.assertEqual((o1, o2), ("", ""))
+            got = sfeed.read_bytes()
+            self.assertIn(
+                got,
+                (batch_a1 + batch_b1, batch_b1 + batch_a1),
+                "catches: concurrent dual specs on shared feed interleaved, dropped, or duplicated rows",
+            )
+
     def test_r4_quiet_run_validates_and_resecures_existing_feed_and_dir(self):
         qdir = self.tmp / "r4-quiet"
         qfeed = qdir / "summary.jsonl"
