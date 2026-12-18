@@ -28,12 +28,14 @@ class RunNotifyTests(unittest.TestCase):
         self.home.mkdir(mode=0o700)
         self.bin_dir = self.tmp / "bin"
         self.bin_dir.mkdir(mode=0o700)
+        self.render_seq = 0
         self.openwiz = self.bin_dir / "openwiz"
         self.openwiz.write_text(
             "#!/bin/sh\n"
             "if [ -n \"${FAKE_OPENWIZ_ARGS-}\" ]; then printf '%s\\n' \"$@\" > \"$FAKE_OPENWIZ_ARGS\"; fi\n"
             "if [ \"${FAKE_OPENWIZ_MODE-}\" = fail ]; then echo 'openwiz: receipt: synthetic failure' >&2; exit 1; fi\n"
             "if [ \"${FAKE_OPENWIZ_MODE-}\" = truncated ]; then printf '{\"schema\":\"openwiz.receipt.v1\",\"kind\":'; exit 0; fi\n"
+            "if [ \"${FAKE_OPENWIZ_MODE-}\" = dupkey ]; then printf '{\"schema\":\"openwiz.receipt.v1\",\"schema\":\"openwiz.receipt.v1\"}'; exit 0; fi\n"
             "cat \"$FAKE_OPENWIZ_FIXTURE\"\n",
             encoding="utf-8",
         )
@@ -59,7 +61,8 @@ class RunNotifyTests(unittest.TestCase):
 
     def render(self, repo, spec, feed, hook):
         self.require_files()
-        out = self.tmp / "rendered.sh"
+        self.render_seq += 1
+        out = self.tmp / f"rendered-{self.render_seq}.sh"
         override = json.dumps({"repo": repo, "spec": spec, "feed": str(feed), "hook": str(hook)})
         cmd = [
             "sh",
@@ -255,6 +258,7 @@ class RunNotifyTests(unittest.TestCase):
         cases = [
             ("fail", FIXTURES / "receipt-initial.json", "fail"),
             ("truncated", FIXTURES / "receipt-initial.json", "truncated"),
+            ("dupkey", FIXTURES / "receipt-initial.json", "dupkey"),
             ("partial", FIXTURES / "receipt-partial.json", "ok"),
             ("wrong-repo", FIXTURES / "receipt-wrong-repo.json", "ok"),
             ("duplicate", FIXTURES / "receipt-duplicate-ticket.json", "ok"),

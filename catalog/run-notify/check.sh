@@ -23,6 +23,19 @@ COST_STATES = frozenset(("metered", "unmetered"))
 KIND_ORDER = {"agent": 0, "review": 1, "cost": 2, "merged": 3}
 
 
+def unique_object(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key}")
+        out[key] = value
+    return out
+
+
+def reject_constant(value):
+    raise ValueError(f"disallowed JSON constant {value}")
+
+
 def fail(message):
     sys.stderr.write(f"run-notify: {message}\n")
     sys.exit(2)
@@ -59,7 +72,7 @@ def read_receipt(repo, spec_str, spec_int):
     if run.returncode != 0 or not run.stdout.strip():
         fail(f"openwiz receipt exited {run.returncode}")
     try:
-        doc = json.loads(run.stdout)
+        doc = json.loads(run.stdout, object_pairs_hook=unique_object, parse_constant=reject_constant)
     except ValueError:
         fail("openwiz receipt returned invalid JSON")
     if not isinstance(doc, dict):
@@ -187,7 +200,7 @@ def load_snapshot(snap_path, repo, spec_int, uid):
                 fail("snapshot changed during read")
             with os.fdopen(fd, "r", encoding="utf-8") as handle:
                 fd = -1
-                data = json.load(handle)
+                data = json.load(handle, object_pairs_hook=unique_object, parse_constant=reject_constant)
         finally:
             if fd >= 0:
                 os.close(fd)
