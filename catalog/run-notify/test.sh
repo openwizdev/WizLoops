@@ -157,7 +157,7 @@ assert got == want, (got, want)
 PY
 echo 'ok catches: missing state transitions, re-emitting unchanged facts, or clobbering existing feed lines'
 
-for bad_case in world group symlink relative missing noexec; do
+for bad_case in world group symlink relative missing noexec owner; do
   case_dir="$work/guard-$bad_case"
   mkdir -p "$case_dir"
   marker="$case_dir/ran"
@@ -177,6 +177,7 @@ HK
     relative) target_hook="relative/hook.sh"; want_state=not-absolute ;;
     missing) target_hook="$case_dir/does-not-exist.sh"; want_state=missing ;;
     noexec) chmod 0600 "$bad_hook"; want_state=not-executable ;;
+    owner) target_hook="/bin/true"; want_state=wrong-owner ;;
   esac
   render_check "$loop" "$work/rendered.sh" "$(json_params 'example-org/example-repo' '412' "$case_feed" "$target_hook")"
   chmod 0700 "$work/rendered.sh"
@@ -195,7 +196,7 @@ assert r["schema"] == "openwiz.run-summary.v1"
 assert r["ticket"] == 0 and r["state"] == sys.argv[2], r
 PY
 done
-echo 'ok catches: unsafe hook execution on world-writable, group-writable, symlink, relative, missing, or non-executable hooks'
+echo 'ok catches: unsafe hook execution on world-writable, group-writable, wrong-owner, symlink, relative, missing, or non-executable hooks'
 
 slow_dir="$work/timeout-case"
 mkdir -p "$slow_dir"
@@ -265,13 +266,29 @@ want = json.loads(open(sys.argv[2], encoding="utf-8").read())
 assert now == want, (now, want)
 PY
 done
+snap_file=$(ls -A "$fail_dir"/.*.snapshot.json)
+cp "$snap_file" "$work/saved-snap"
+printf '{corrupt' > "$snap_file"
+run_check dash "$fixtures/receipt-updated.json"
+[ "$rc" -eq 2 ] && [ ! -s "$work/stdout" ] && [ -s "$work/stderr" ] && [ "$(cat "$HOME/hook-count")" = "1" ] || { echo "FAIL corrupt snapshot accepted"; exit 1; }
+mv "$work/saved-snap" "$snap_file"
+sym_feed="$work/sym-dir/feed.jsonl"
+mkdir -p "$work/sym-dir"
+ln -s "$fail_feed" "$sym_feed"
+render_check "$loop" "$work/rendered.sh" "$(json_params 'example-org/example-repo' '412' "$sym_feed" '')"
+chmod 0700 "$work/rendered.sh"
+run_check dash "$fixtures/receipt-initial.json"
+[ "$rc" -eq 2 ] && [ ! -s "$work/stdout" ] || { echo "FAIL symlink feed accepted"; exit 1; }
+render_check "$loop" "$work/rendered.sh" "$(json_params 'example-org/example-repo' '412' "$fail_feed" "$hook")"
+chmod 0700 "$work/rendered.sh"
 run_check dash "$fixtures/receipt-updated.json"
 [ "$rc" -eq 0 ] || { echo "FAIL retry after failure rc=$rc: $(cat "$work/stderr")"; exit 1; }
 [ "$(cat "$HOME/hook-count")" = "2" ] || { echo "FAIL retry did not deliver batch"; exit 1; }
 echo 'ok catches: failed, partial, mismatched, or duplicate reads corrupting existing feed or snapshot'
 
 for sh_bin in dash bash "bash --posix"; do
-  qdir="$work/q-${sh_bin%% *}'s dir"
+  qtag=$(printf '%s' "$sh_bin" | tr ' ' '_')
+  qdir="$work/q-${qtag}'s dir"
   mkdir -p "$qdir"
   qhook="$qdir/my hook's.sh"
   cp "$hook" "$qhook"
