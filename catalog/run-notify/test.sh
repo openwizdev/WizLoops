@@ -670,6 +670,39 @@ class RunNotifyTests(unittest.TestCase):
             self.assertEqual(res_a2_again.returncode, 0, res_a2_again.stderr)
             self.assertEqual(sfeed.read_bytes(), batch_b1 + batch_a1 + batch_b2 + batch_a2)
 
+        with self.subTest(case="partial-mid-write-kill-before-other-spec"):
+            sdir = self.tmp / "r3-shared-midwrite"
+            sfeed = sdir / "summary.jsonl"
+            self.assertEqual(self.run_direct("example-org/example-repo", 500, sfeed, "", b_init).returncode, 0)
+            self.assertEqual(sfeed.read_bytes(), batch_b1)
+
+            mod = self.load_check_module()
+            orig_write_all = mod.write_all
+            def kill_mid_feed_write(fd, payload):
+                if payload == batch_a1:
+                    os.write(fd, payload[:100])
+                    raise SystemExit(2)
+                return orig_write_all(fd, payload)
+            env_a1 = self.direct_env("example-org/example-repo", 412, sfeed, "", a_init)
+            with mock.patch.dict(os.environ, env_a1, clear=True), mock.patch.object(mod, "write_all", kill_mid_feed_write):
+                with self.assertRaises(SystemExit) as cm:
+                    mod.main()
+                self.assertEqual(cm.exception.code, 2)
+            self.assertEqual(len(sfeed.read_bytes()), len(batch_b1) + 100)
+            self.assertTrue((sdir / ".summary.jsonl.commit.json").is_file())
+
+            res_b2 = self.run_direct("example-org/example-repo", 500, sfeed, "", b_upd)
+            self.assertEqual(res_b2.returncode, 0, res_b2.stderr)
+            self.assertEqual(res_b2.stdout, "")
+            self.assertEqual(
+                sfeed.read_bytes(),
+                batch_b1 + batch_b2,
+                "catches: partial mid-write tail on shared feed not rolled back cleanly before other-spec append",
+            )
+            res_a1 = self.run_direct("example-org/example-repo", 412, sfeed, "", a_init)
+            self.assertEqual(res_a1.returncode, 0, res_a1.stderr)
+            self.assertEqual(sfeed.read_bytes(), batch_b1 + batch_b2 + batch_a1)
+
         with self.subTest(case="short-write-on-shared-feed-preserves-other-spec"):
             sdir = self.tmp / "r3-shared-fsize"
             sfeed = sdir / "summary.jsonl"
@@ -723,6 +756,18 @@ class RunNotifyTests(unittest.TestCase):
             self.assertEqual(res_corrupt.returncode, 2, "catches: corrupt snapshot during recovery silently truncated feed")
             self.assertEqual(res_corrupt.stdout, "")
             self.assertEqual(sfeed.read_bytes(), saved_feed, "catches: corrupt snapshot during recovery modified feed")
+
+            snap_doc = json.loads(saved_snap)
+            for bad_label, bad_snap in (
+                ("zero-gen", {**snap_doc, "gen": 0}),
+                ("bool-gen", {**snap_doc, "gen": True}),
+                ("missing-gen", {k: v for k, v in snap_doc.items() if k != "gen"}),
+            ):
+                snap_file.write_text(json.dumps(bad_snap) + "\n", encoding="utf-8")
+                res_bad_gen = self.run_direct("example-org/example-repo", 412, sfeed, "", a_init)
+                self.assertEqual(res_bad_gen.returncode, 2, f"catches: invalid snapshot ({bad_label}) accepted during recovery")
+                self.assertEqual(res_bad_gen.stdout, "")
+                self.assertEqual(sfeed.read_bytes(), saved_feed)
 
             snap_file.write_text(saved_snap, encoding="utf-8")
             res_ok = self.run_direct("example-org/example-repo", 412, sfeed, "", a_init)

@@ -16,6 +16,7 @@ REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
 SPEC_RE = re.compile(r"^[1-9][0-9]{0,9}$")
 UTC_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 SNAP_KEY_RE = re.compile(r"^([1-9][0-9]{0,9}):(agent|review|cost|merged)$")
+SNAP_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 
 AGENT_STATES = frozenset(("working", "asking", "done", "stopped", "unknown"))
 REVIEW_STATES = frozenset(("reviewing", "approved", "caught", "changes_requested", "given_up", "stopped", "unknown"))
@@ -241,9 +242,16 @@ def atomic_write_file(target_path, payload):
         fail(f"failed writing {target_path.name}")
 
 
+def snapshot_id_for(repo, spec_str):
+    return hashlib.sha256(f"{repo}\0{spec_str}".encode("utf-8")).hexdigest()[:16]
+
+
+def snapshot_path_for_id(feed_path, snap_id):
+    return feed_path.parent / f".{feed_path.name}.{snap_id}.snapshot.json"
+
+
 def snapshot_path_for(feed_path, repo, spec_str):
-    digest = hashlib.sha256(f"{repo}\0{spec_str}".encode("utf-8")).hexdigest()[:16]
-    return feed_path.parent / f".{feed_path.name}.{digest}.snapshot.json"
+    return snapshot_path_for_id(feed_path, snapshot_id_for(repo, spec_str))
 
 
 def commit_path_for(feed_path):
@@ -291,66 +299,9 @@ def secure_existing_feed(feed_path, uid):
         os.close(fd)
 
 
-def recover_uncommitted_feed(feed_path, uid):
-    cpath = commit_path_for(feed_path)
-    if not os.path.lexists(cpath):
-        return
-    try:
-        st = os.lstat(cpath)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
-            fail("commit marker must be a user-owned regular file")
-        fd = os.open(cpath, os.O_RDONLY | os.O_NOFOLLOW)
-        try:
-            fst = os.fstat(fd)
-            if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
-                fail("commit marker changed during read")
-            with os.fdopen(fd, "r", encoding="utf-8") as handle:
-                fd = -1
-                data = json.load(handle, object_pairs_hook=unique_object, parse_constant=reject_constant)
-        finally:
-            if fd >= 0:
-                os.close(fd)
-    except (OSError, ValueError):
-        fail("commit marker corrupt or unreadable")
-    if (
-        not isinstance(data, dict)
-        or set(data.keys()) != {"schema", "offset"}
-        or data.get("schema") != "openwiz.run-summary-commit.v1"
-        or type(data.get("offset")) is not int
-        or data["offset"] < 0
-    ):
-        fail("commit marker schema invalid")
-    offset = data["offset"]
-    if os.path.lexists(feed_path):
-        try:
-            ffd = os.open(feed_path, os.O_RDWR | os.O_NOFOLLOW)
-        except OSError:
-            fail("cannot open feed file for recovery")
-        try:
-            fst = os.fstat(ffd)
-            if not stat.S_ISREG(fst.st_mode) or fst.st_uid != uid:
-                fail("feed must be a user-owned regular file")
-            if offset > fst.st_size:
-                fail("commit offset exceeds feed size")
-            os.fchmod(ffd, 0o600)
-            os.ftruncate(ffd, offset)
-            os.fsync(ffd)
-        except OSError:
-            fail("failed recovering uncommitted feed bytes")
-        finally:
-            os.close(ffd)
-    elif offset != 0:
-        fail("commit offset nonzero with missing feed")
-    try:
-        os.unlink(cpath)
-    except OSError:
-        fail("failed clearing commit marker")
-    fsync_dir(feed_path.parent)
-
-
-def load_snapshot(snap_path, repo, spec_int, uid):
+def read_snapshot_file(snap_path, uid):
     if not os.path.lexists(snap_path):
-        return {}
+        return None
     try:
         st = os.lstat(snap_path)
     except OSError:
@@ -374,11 +325,14 @@ def load_snapshot(snap_path, repo, spec_int, uid):
         fail("snapshot corrupt or unreadable")
     if (
         not isinstance(data, dict)
-        or set(data.keys()) != {"schema", "repo", "spec", "facts"}
+        or set(data.keys()) != {"schema", "repo", "spec", "gen", "facts"}
         or data.get("schema") != "openwiz.run-summary-snapshot.v1"
-        or data.get("repo") != repo
+        or not isinstance(data.get("repo"), str)
+        or not REPO_RE.fullmatch(data["repo"])
         or type(data.get("spec")) is not int
-        or data.get("spec") != spec_int
+        or data["spec"] < 1
+        or type(data.get("gen")) is not int
+        or data["gen"] < 1
         or not isinstance(data.get("facts"), dict)
     ):
         fail("snapshot schema invalid")
@@ -389,11 +343,120 @@ def load_snapshot(snap_path, repo, spec_int, uid):
         match = SNAP_KEY_RE.fullmatch(key)
         if match is None or value not in KIND_STATES[match.group(2)]:
             fail("snapshot facts invalid")
-    return facts
+    return data["repo"], data["spec"], data["gen"], facts
 
 
-def append_feed(feed_path, lines, uid):
+def recover_uncommitted_feed(feed_path, uid):
+    cpath = commit_path_for(feed_path)
+    if not os.path.lexists(cpath):
+        return
+    try:
+        st = os.lstat(cpath)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+            fail("commit marker must be a user-owned regular file")
+        fd = os.open(cpath, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            fst = os.fstat(fd)
+            if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+                fail("commit marker changed during read")
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "r", encoding="utf-8") as handle:
+                fd = -1
+                data = json.load(handle, object_pairs_hook=unique_object, parse_constant=reject_constant)
+        finally:
+            if fd >= 0:
+                os.close(fd)
+    except (OSError, ValueError):
+        fail("commit marker corrupt or unreadable")
+    if (
+        not isinstance(data, dict)
+        or set(data.keys()) != {"schema", "offset", "end", "snap", "gen"}
+        or data.get("schema") != "openwiz.run-summary-commit.v1"
+        or type(data.get("offset")) is not int
+        or data["offset"] < 0
+        or type(data.get("end")) is not int
+        or data["end"] <= data["offset"]
+        or not isinstance(data.get("snap"), str)
+        or not SNAP_ID_RE.fullmatch(data["snap"])
+        or type(data.get("gen")) is not int
+        or data["gen"] < 1
+    ):
+        fail("commit marker schema invalid")
+    offset = data["offset"]
+    end_offset = data["end"]
+    snap_id = data["snap"]
+    gen = data["gen"]
+    snap_record = read_snapshot_file(snapshot_path_for_id(feed_path, snap_id), uid)
+    if snap_record is None:
+        snap_gen = 0
+    else:
+        s_repo, s_spec, snap_gen, _ = snap_record
+        if snapshot_id_for(s_repo, str(s_spec)) != snap_id:
+            fail("commit marker snapshot mismatch")
+    if snap_gen == gen:
+        if not os.path.lexists(feed_path):
+            fail("committed feed missing during recovery")
+        try:
+            ffd = os.open(feed_path, os.O_RDWR | os.O_NOFOLLOW)
+        except OSError:
+            fail("cannot open feed file for recovery")
+        try:
+            fst = os.fstat(ffd)
+            if not stat.S_ISREG(fst.st_mode) or fst.st_uid != uid:
+                fail("feed must be a user-owned regular file")
+            if fst.st_size != end_offset:
+                fail("committed feed size does not match commit marker")
+            os.fchmod(ffd, 0o600)
+            os.fsync(ffd)
+        except OSError:
+            fail("failed syncing committed feed bytes")
+        finally:
+            os.close(ffd)
+    elif snap_gen == gen - 1:
+        if os.path.lexists(feed_path):
+            try:
+                ffd = os.open(feed_path, os.O_RDWR | os.O_NOFOLLOW)
+            except OSError:
+                fail("cannot open feed file for recovery")
+            try:
+                fst = os.fstat(ffd)
+                if not stat.S_ISREG(fst.st_mode) or fst.st_uid != uid:
+                    fail("feed must be a user-owned regular file")
+                if offset > fst.st_size:
+                    fail("commit offset exceeds feed size")
+                if fst.st_size > end_offset:
+                    fail("feed size exceeds uncommitted batch range")
+                os.fchmod(ffd, 0o600)
+                os.ftruncate(ffd, offset)
+                os.fsync(ffd)
+            except OSError:
+                fail("failed recovering uncommitted feed bytes")
+            finally:
+                os.close(ffd)
+        elif offset != 0:
+            fail("commit offset nonzero with missing feed")
+    else:
+        fail("commit marker generation does not match snapshot")
+    try:
+        os.unlink(cpath)
+    except OSError:
+        fail("failed clearing commit marker")
+    fsync_dir(feed_path.parent)
+
+
+def load_snapshot(snap_path, repo, spec_int, uid):
+    record = read_snapshot_file(snap_path, uid)
+    if record is None:
+        return {}, 0
+    s_repo, s_spec, s_gen, s_facts = record
+    if s_repo != repo or s_spec != spec_int:
+        fail("snapshot schema invalid")
+    return s_facts, s_gen
+
+
+def append_feed(feed_path, lines, snap_id, gen, uid):
     ensure_private_dir(feed_path.parent, uid)
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
     flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW
     try:
         fd = os.open(feed_path, flags, 0o600)
@@ -408,13 +471,19 @@ def append_feed(feed_path, lines, uid):
             fail("feed must be a user-owned regular file")
         os.fchmod(fd, 0o600)
         start_size = st.st_size
+        end_size = start_size + len(payload)
         marker = json.dumps(
-            {"schema": "openwiz.run-summary-commit.v1", "offset": start_size},
+            {
+                "schema": "openwiz.run-summary-commit.v1",
+                "offset": start_size,
+                "end": end_size,
+                "snap": snap_id,
+                "gen": gen,
+            },
             separators=(",", ":"),
         ).encode("utf-8") + b"\n"
         atomic_write_file(cpath, marker)
         marker_written = True
-        payload = ("\n".join(lines) + "\n").encode("utf-8")
         os.lseek(fd, start_size, os.SEEK_SET)
         write_all(fd, payload)
         os.fsync(fd)
@@ -432,12 +501,13 @@ def append_feed(feed_path, lines, uid):
     return start_size
 
 
-def save_snapshot(snap_path, repo, spec_int, facts):
+def save_snapshot(snap_path, repo, spec_int, facts, gen):
     body = json.dumps(
         {
             "schema": "openwiz.run-summary-snapshot.v1",
             "repo": repo,
             "spec": spec_int,
+            "gen": gen,
             "facts": {f"{t}:{k}": v for (t, k), v in facts.items()},
         },
         sort_keys=True,
@@ -598,14 +668,15 @@ def main():
     facts = project_facts(tickets, agents)
 
     uid = os.geteuid()
-    snap_path = snapshot_path_for(feed_path, repo, spec_str)
+    snap_id = snapshot_id_for(repo, spec_str)
+    snap_path = snapshot_path_for_id(feed_path, snap_id)
     lock_fd = acquire_feed_lock(feed_path, uid)
     hook_fd = None
     lines_to_notify = None
     try:
         recover_uncommitted_feed(feed_path, uid)
         secure_existing_feed(feed_path, uid)
-        prev = load_snapshot(snap_path, repo, spec_int, uid)
+        prev, prev_gen = load_snapshot(snap_path, repo, spec_int, uid)
 
         ordered = sorted(facts.items(), key=lambda item: (item[0][0], KIND_ORDER[item[0][1]]))
         new_lines = [
@@ -616,19 +687,21 @@ def main():
         if not new_lines:
             return
 
+        batch = new_lines
+        notify = False
         if hook:
             refusal, hook_fd = check_hook(hook, uid)
             if refusal is not None:
                 refused_line = make_line(as_of, repo, spec_int, 0, "notify-refused", refusal)
-                append_feed(feed_path, [*new_lines, refused_line], uid)
-                save_snapshot(snap_path, repo, spec_int, facts)
-                clear_commit_marker(feed_path)
-                return
+                batch = [*new_lines, refused_line]
+            else:
+                notify = True
 
-        append_feed(feed_path, new_lines, uid)
-        save_snapshot(snap_path, repo, spec_int, facts)
+        next_gen = prev_gen + 1
+        append_feed(feed_path, batch, snap_id, next_gen, uid)
+        save_snapshot(snap_path, repo, spec_int, facts, next_gen)
         clear_commit_marker(feed_path)
-        if hook:
+        if notify:
             lines_to_notify = new_lines
     finally:
         if lines_to_notify is None and hook_fd is not None:
